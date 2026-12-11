@@ -1,0 +1,9 @@
+FROM python:3.13-alpine
+ENV PYTHONUNBUFFERED=1 \
+    EMGS_STATE_FILE=/data/state.json \
+    TZ=Asia/Kuala_Lumpur
+RUN apk add --no-cache tzdata && adduser -D -u 10001 watcher && mkdir /data && chown watcher /data
+COPY --chown=watcher emgs_status_watch.py /app/emgs_status_watch.py
+USER watcher
+VOLUME /data
+CMD ["python3", "/app/emgs_status_watch.py", "--loop"]
