@@ -4,6 +4,7 @@ import pytest
 
 from emgs_watch import bot as botmod
 from emgs_watch import telegram
+from emgs_watch.applications import Application
 
 
 def message(text, chat=5, kind="private", user=7, reply_to_bot=False, topic=None):
@@ -21,8 +22,11 @@ def message(text, chat=5, kind="private", user=7, reply_to_bot=False, topic=None
     return msg
 
 
-def tap(data, chat=5, user=7):
-    return {"id": "q1", "data": data, "from": {"id": user}, "message": {"chat": {"id": chat}, "message_id": 50}}
+def tap(data, chat=5, user=7, topic=None):
+    msg = {"chat": {"id": chat}, "message_id": 50}
+    if topic:
+        msg.update(message_thread_id=topic, is_topic_message=True)
+    return {"id": "q1", "data": data, "from": {"id": user}, "message": msg}
 
 
 @pytest.fixture
@@ -192,3 +196,47 @@ def test_formatting_refused_sends_plain_text(bot, tg):
 
 def test_plain_text():
     assert telegram.plain_text("<b>A &amp; B</b>") == "A & B"
+
+
+ALICE = Application("A1234567", "IN", "Alice")
+
+
+@pytest.fixture
+def watching(site, tg, monkeypatch):
+    """A bot running beside the watcher, which posts to chat -100."""
+    site.results["A1234567"] = "result_issue"
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100")
+    return botmod.Bot(frozenset({5}), {"f1ngerpr1nt": ALICE})
+
+
+def test_check_again_under_a_watcher_alert_replies_in_its_topic(watching, tg):
+    watching.tap(tap("wagain:f1ngerpr1nt", chat=-100, topic=42))
+    assert tg.sent("answerCallbackQuery")[0]["text"] == "Checking…"
+    assert not tg.sent("editMessageText")  # the alert itself stays as it was
+    [reply] = tg.sent()
+    assert reply["message_thread_id"] == 42 and reply["reply_parameters"]["message_id"] == 50
+    assert reply["text"].startswith("<b>Alice</b> · <code>…4567</code>")
+    assert "<i>Checked again " in reply["text"]
+    assert reply["reply_markup"] == botmod.watched_buttons("f1ngerpr1nt")
+
+
+def test_history_under_a_watcher_alert(watching, tg):
+    watching.tap(tap("whist:f1ngerpr1nt", chat=-100, topic=42))
+    [history] = tg.sent()
+    assert history["message_thread_id"] == 42 and "🗓 <b>Progress history</b>" in history["text"]
+    assert "A1234567" not in history["text"] and "JANE DOE" not in history["text"]
+
+
+def test_watcher_buttons_work_only_in_the_alerts_chat(watching, tg):
+    watching.tap(tap("whist:f1ngerpr1nt", chat=5))  # allowed for lookups, but not the alerts chat
+    watching.tap(tap("whist:unknown", chat=-100))  # e.g. removed from EMGS_APPLICATIONS
+    notes = [p["text"] for p in tg.sent("answerCallbackQuery")]
+    assert notes == ["This button isn't available here.", "This application isn't being watched any more."]
+    assert not tg.sent()
+
+
+def test_watcher_buttons_wait_between_lookups(watching, tg):
+    watching.tap(tap("wagain:f1ngerpr1nt", chat=-100))
+    watching.tap(tap("whist:f1ngerpr1nt", chat=-100))
+    assert tg.sent("answerCallbackQuery")[1]["text"].startswith("One lookup at a time")
+    assert len(tg.sent()) == 1

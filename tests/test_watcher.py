@@ -17,10 +17,24 @@ ISSUE = parser.summarize(page_text("result_issue"))
 APPROVED = parser.summarize(page_text("result_approved", "B7654321"))
 
 
+class Sent(list):
+    """(title, topic, html) per alert; the buttons under each are in .markups."""
+
+    def __init__(self):
+        super().__init__()
+        self.markups = []
+
+
 @pytest.fixture
 def alerts_sent(monkeypatch):
-    sent = []
-    monkeypatch.setattr(alerts, "notify", lambda title, message, topic="", html=None: sent.append((title, topic, html)))
+    sent = Sent()
+
+    def notify(title, message, topic="", html=None, markup=None):
+        sent.append((title, topic, html))
+        sent.markups.append(markup)
+
+    monkeypatch.setattr(alerts, "notify", notify)
+    return sent
     return sent
 
 
@@ -187,3 +201,16 @@ def test_single_passport_state_is_carried_over(statuses, alerts_sent, state_file
     watcher.run_round([ALICE], state_file, set(), 3600)
     assert alerts_sent == []
     assert "legacy" not in storage.load_state(state_file)
+
+
+def test_buttons_only_when_the_bot_runs(statuses, alerts_sent, state_file):
+    statuses.update(A1234567=ISSUE)
+    watcher.run_round([ALICE], state_file, {ALICE}, 3600)
+    assert alerts_sent.markups == [None]
+    statuses.update(A1234567=APPROVED)
+    watcher.run_round([ALICE], state_file, set(), 3600, buttons=True)
+    [_, markup] = alerts_sent.markups
+    key = ALICE.key(storage.load_secret(state_file))
+    assert [b["callback_data"] for b in markup["inline_keyboard"][0]] == [f"wagain:{key}", f"whist:{key}"]
+    assert "A1234567" not in json.dumps(markup)  # the passport never rides in the buttons
+    assert all(len(b["callback_data"].encode()) <= 64 for b in markup["inline_keyboard"][0])

@@ -30,6 +30,7 @@ Lookup bot (/track asks for a passport number and country, /status takes both
 in one line; the bot replies with the status):
   EMGS_BOT            true to run the bot alongside the watcher in --loop mode
                       (default false). With no applications set, only the bot runs.
+                      The watcher's alerts then get Check again and History buttons.
   EMGS_BOT_CHATS      Optional: the chat IDs the bot answers, comma-separated.
                       Empty: it answers anyone who messages it.
 
@@ -85,6 +86,7 @@ from .config import (
     load_env_file,
     startup_message_enabled,
 )
+from .storage import load_secret
 
 
 def main():
@@ -193,9 +195,19 @@ def main():
     except ConfigError as e:
         print(e, file=sys.stderr)
         return 2
+    buttons = False
     if with_bot:
-        bot.start_bot_thread()
-    return watcher.watch_forever(apps, state_file, interval)
+        # The bot answers the buttons under the watcher's messages; they name each
+        # application by its state-file fingerprint, never the passport.
+        watched = None
+        try:
+            secret = load_secret(state_file)
+            watched = {app.key(secret): app for app in apps}
+            buttons = True
+        except OSError as e:  # the watcher reports this itself, at each round
+            print(f"(no buttons under alerts: couldn't read the state key: {e})", file=sys.stderr, flush=True)
+        bot.start_bot_thread(watched)
+    return watcher.watch_forever(apps, state_file, interval, buttons)
 
 
 def stop(signum, frame):

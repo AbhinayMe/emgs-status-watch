@@ -178,6 +178,16 @@ beyond that, the oldest entries are counted and it links to the EMGS site.
 - By default **anyone** who finds the bot can use it. To keep it to yourself
   or a group, list the chat IDs in `EMGS_BOT_CHATS` (from `--telegram-ids`;
   your private chat's ID is your own user ID).
+- **Buttons on the watcher's own messages.** With `EMGS_BOT=true` in `--loop`
+  mode, the startup status and each change alert in your alerts chat also get
+  **🔄 Check again** and **📜 History**. They reply under the alert (which stays
+  as it was) with the status or history looked up fresh, and never change what
+  the watcher has saved, so they can't cause or hide a change alert. These
+  buttons name the application by its fingerprint in the state file, not its
+  passport number, so other members of the group can't read it from them. They
+  work only in `TELEGRAM_CHAT_ID` (whatever `EMGS_BOT_CHATS` says) and only for
+  applications still in `EMGS_APPLICATIONS`. Without the bot, alerts have no
+  buttons, since nothing would answer them.
 - With `EMGS_BOT=true` and `EMGS_APPLICATIONS` empty, only the bot runs.
   `python3 emgs_status_watch.py --bot` also runs just the bot.
 - While the bot is running it reads the bot's messages itself, so

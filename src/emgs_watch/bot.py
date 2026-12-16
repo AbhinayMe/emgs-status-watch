@@ -8,7 +8,7 @@ from datetime import datetime
 
 from . import client, telegram
 from .applications import Application
-from .config import bot_allowed_chats
+from .config import bot_allowed_chats, env
 from .layout import app_heading, escape, flag, history_html, render_html
 from .parser import NO_RECORD, history_parts
 
@@ -120,6 +120,20 @@ def again_button(app):
     }
 
 
+def watched_buttons(key):
+    """The same buttons, under the watcher's own messages. These name the application
+    by its fingerprint in the state file, never its passport number: the alerts
+    chat may have other members, and button data travels with the message."""
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "🔄 Check again", "callback_data": f"wagain:{key}"},
+                {"text": "📜 History", "callback_data": f"whist:{key}"},
+            ]
+        ]
+    }
+
+
 def bot_history(app):
     """Looks up one application's full history: a list of messages, Telegram HTML."""
     try:
@@ -139,8 +153,10 @@ def bot_history(app):
 class Bot:
     """Answers lookups: /status in one line, or /track step by step."""
 
-    def __init__(self, allowed=frozenset()):
+    def __init__(self, allowed=frozenset(), watched=None):
         self.allowed = allowed
+        # The watcher's applications by fingerprint, for the buttons under its messages.
+        self.watched = watched or {}
         self.countries = Countries()
         self.last_lookup = {}  # chat ID -> when it last looked something up
         self.chats = {}  # (chat ID, user ID) -> a /track conversation in progress
@@ -285,7 +301,9 @@ class Bot:
         msg = query.get("message") or {}
         chat_id = (msg.get("chat") or {}).get("id")
         note, work = "", None
-        if chat_id is None or (self.allowed and chat_id not in self.allowed):
+        if data.startswith(("wagain:", "whist:")):
+            note, work = self.tap_watched(msg, chat_id, data)
+        elif chat_id is None or (self.allowed and chat_id not in self.allowed):
             note = "This button isn't available here."
         elif data.startswith("cc:"):
             note, work = self.tap_country(msg, (chat_id, sender.get("id")), data[3:])
@@ -370,6 +388,36 @@ class Bot:
 
         return "Getting the history…", post
 
+    def tap_watched(self, msg, chat_id, data):
+        """A button under one of the watcher's messages. It works only in the chat the
+        watcher posts to (whatever EMGS_BOT_CHATS says, since that chat already sees
+        these statuses), and only for an application it's still watching. The answer
+        is a reply, so the alert above stays as it was; nothing saved changes."""
+        kind, _, key = data.partition(":")
+        alert_chat = env("TELEGRAM_CHAT_ID")
+        if chat_id is None or str(chat_id) != alert_chat:
+            return "This button isn't available here.", None
+        app = self.watched.get(key)
+        if not app:
+            return "This application isn't being watched any more.", None
+        wait = self.cooldown(chat_id)
+        if wait:
+            return f"One lookup at a time, please: try again in {wait} seconds.", None
+        self.last_lookup[chat_id] = time.monotonic()
+        if kind == "whist":
+
+            def post_history():
+                for text in bot_history(app):
+                    self.reply(msg, text, html=True)
+
+            return "Getting the history…", post_history
+
+        def post_status():
+            text = f"{bot_lookup(app)}\n\n<i>Checked again {datetime.now():%d/%m/%Y %H:%M}</i>"
+            self.reply(msg, text, watched_buttons(key), html=True)
+
+        return "Checking…", post_status
+
     def edit(self, msg, text, markup=None, html=False):
         params = {
             "chat_id": msg["chat"]["id"],
@@ -388,10 +436,11 @@ class Bot:
                 raise
 
 
-def run_bot():
+def run_bot(watched=None):
     """Answers lookups sent to the bot, forever. Runs on its own thread in --loop
-    mode (with EMGS_BOT=true), or on its own with --bot."""
-    bot = Bot(bot_allowed_chats())
+    mode (with EMGS_BOT=true), or on its own with --bot.
+    watched: the watcher's applications by fingerprint, for its messages' buttons."""
+    bot = Bot(bot_allowed_chats(), watched)
     offset, failures = None, 0
     try:
         telegram.telegram_call(
@@ -441,14 +490,14 @@ def run_bot():
                 )
 
 
-def run_bot_forever():
+def run_bot_forever(watched=None):
     while True:
         try:
-            run_bot()
+            run_bot(watched)
         except Exception as e:
             print(f"bot stopped: {type(e).__name__}: {e}; restarting in a minute", file=sys.stderr, flush=True)
             time.sleep(60)
 
 
-def start_bot_thread():
-    threading.Thread(target=run_bot_forever, name="bot", daemon=True).start()
+def start_bot_thread(watched=None):
+    threading.Thread(target=run_bot_forever, args=(watched,), name="bot", daemon=True).start()

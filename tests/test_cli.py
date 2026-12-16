@@ -148,3 +148,21 @@ def test_exit_codes(monkeypatch):
         with pytest.raises(SystemExit) as e:
             cli.run()
         assert e.value.code == code
+
+
+def test_loop_with_the_bot_puts_buttons_under_alerts(monkeypatch, tmp_path):
+    from emgs_watch import bot, storage, watcher
+
+    started = {}
+    monkeypatch.setattr(bot, "start_bot_thread", lambda watched: started.update(watched=watched))
+    monkeypatch.setattr(watcher, "watch_forever", lambda apps, state_file, interval, buttons: buttons)
+    monkeypatch.setenv("EMGS_APPLICATIONS", "Alice=A1234567:IN")
+    monkeypatch.setenv("EMGS_STATE_FILE", str(tmp_path / "state.json"))
+    monkeypatch.setenv("EMGS_STARTUP_MESSAGE", "true")
+    assert run(monkeypatch, "--loop") is False and not started  # no bot: no buttons
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100")
+    monkeypatch.setenv("EMGS_BOT", "true")
+    assert run(monkeypatch, "--loop") is True
+    [(key, app)] = started["watched"].items()
+    assert app.label == "Alice" and key == app.key(storage.load_secret(str(tmp_path / "state.json")))
