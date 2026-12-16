@@ -54,7 +54,7 @@ To see what it reads, run `--show`. `--show --raw` prints the whole page text
 (passport masked, names included), for checking the summary, and
 `--show --history` prints every progress update and issue comment.
 
-It's a small Python script (standard library only) packaged as a Docker
+It's a small Python program (standard library only) packaged as a Docker
 container, so it runs anywhere: a VPS, a home server or NAS, a Raspberry Pi,
 your own computer, or a platform like Coolify. See [Run it](#3-run-it).
 
@@ -335,6 +335,44 @@ Or check on a schedule with cron instead of `--loop`, e.g. hourly:
 
 `--env-file` reads the file the way Docker Compose does, so quoted values and
 `#topic` IDs work the same everywhere.
+
+`python3 -m emgs_watch` (from the `src` folder) does the same as
+`python3 emgs_status_watch.py`, and `pip install .` adds an
+`emgs-status-watch` command.
+
+## 4. Working on the code
+
+The code is a small package in `src/emgs_watch`, one module per job:
+
+| Module | What it does |
+|---|---|
+| `config.py` | Settings from the environment and `.env` files, checked at startup |
+| `applications.py` | The applications to watch (`EMGS_APPLICATIONS`) |
+| `client.py` | The EMGS site: fetches the search form and submits a lookup |
+| `parser.py` | Reads the result page: the summary that's watched, and the full history |
+| `layout.py` | Telegram layout: statuses, "What changed" and History as Telegram HTML |
+| `telegram.py` | The Telegram Bot API |
+| `alerts.py` | Sends an alert to every configured channel (Telegram, ntfy, desktop) |
+| `storage.py` | The state file of last-seen statuses, and its fingerprint key |
+| `watcher.py` | Checks every application on a schedule and alerts on changes |
+| `bot.py` | The `/track` and `/status` lookup bot |
+| `cli.py` | The command line (`--loop`, `--show`, `--bot`…) |
+
+`emgs_status_watch.py` at the top of the repository only starts the package,
+so every command above keeps working.
+
+Tests use saved sample pages and fakes for the EMGS site and Telegram, so
+they never reach either:
+
+```bash
+pip install -e ".[dev]"
+pytest              # tests
+ruff check .        # lint
+ruff format .       # formatting
+```
+
+GitHub Actions runs the lint, the tests (Python 3.9 to 3.13) and a Docker
+build on every pull request.
 
 ## License
 

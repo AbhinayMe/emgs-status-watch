@@ -3,6 +3,10 @@ ENV PYTHONUNBUFFERED=1 \
     EMGS_STATE_FILE=/data/state.json \
     TZ=Asia/Kuala_Lumpur
 RUN apk add --no-cache tzdata && adduser -D -u 10001 watcher && mkdir /data && chown watcher /data
+WORKDIR /app
+# Standard library only: nothing to install. The package sits next to the
+# emgs_status_watch.py launcher, so the usual commands work in the container.
+COPY --chown=watcher src/emgs_watch /app/emgs_watch
 COPY --chown=watcher emgs_status_watch.py /app/emgs_status_watch.py
 USER watcher
 VOLUME /data
