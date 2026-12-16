@@ -52,20 +52,22 @@ A plain restart keeps the old values.
 1. On GitHub, open the merged pull request that caused the problem and click
    **Revert**. Merge the revert pull request it opens.
 2. In Coolify, **Redeploy**.
-3. The state file in the `emgs-data` volume is kept. Every version reads the
-   current format (`format: 2`), so rolling back sends no false alerts.
+3. The state file in the `emgs-data` volume is kept. Every version since
+   summaries were introduced (including the last single-file version, af5f795)
+   reads the current format (`format: 2`), so rolling back sends no false
+   alerts.
 
 ## When something goes wrong
 
 | What you see | What it means | What to do |
 |---|---|---|
 | Logs: `check failed (N in a row): … timed out` or `HTTP Error 5xx` | The EMGS site is slow or down | Nothing. It retries every interval, and one warning goes out after `EMGS_FAIL_ALERT_AFTER` (6h by default) |
-| Telegram: `checks are failing` for every application | The site has been down for hours, the server IP may be blocked, or the page layout changed | Run `--show` in the Terminal. `didn't show an application status` means a layout change: save the page with `--show --raw` and open an issue. Don't shorten the interval |
+| Telegram: `checks are failing` for every application | The site has been down for hours, the server IP may be blocked, or the page layout changed | Run `--show` in the Terminal. `didn't show an application status` means the site returned a page that isn't a result: maintenance, or a layout change. If it lasts, look at the page text with `--show --raw` (it includes names: don't share it) and open an issue. Don't shorten the interval |
 | Telegram: `settings problem: …`, and checks stop | A setting is wrong, such as a nationality code | Fix the variable and **Redeploy**. The message names the problem |
 | Logs: `Set EMGS_APPLICATIONS…` or `isn't in the form…`, repeated as the container restarts | A typo in `EMGS_APPLICATIONS` | Use `label=PASSPORT:CC`, comma-separated, without quotes in Coolify |
 | Logs: `bot: couldn't get messages: … Conflict` | Something else is polling the same bot token: a second deploy, a local `--bot` run, or `--telegram-ids` | Stop the other copy. Only one process may use a token at a time |
 | Logs: `Telegram message failed: … chat not found` or `message thread not found` | Wrong `TELEGRAM_CHAT_ID` or `TELEGRAM_TOPIC_ID`, or the bot was removed from the group | Check the IDs and that the bot is still in the group |
-| Logs: `The state file couldn't be read … Moved it to …broken-…` | `state.json` was damaged | Nothing. It started fresh and saved current statuses without alerts. The old file stays in the volume for inspection |
+| Logs: `The state file couldn't be read … Moved it to …broken-…` | `state.json` was damaged | Nothing. It started fresh: no change alerts, but each current status is posted once, as on a first check. The old file stays in the volume for inspection |
 | Logs: `this round stopped early: PermissionError…` | `/data` isn't writable | Check that the volume is mounted and owned by uid 10001 |
 | A change alert that isn't a real change | A bug, or EMGS reworded its page | Compare with `--show`. If EMGS changed its wording, one alert per application is expected and harmless |
 
@@ -85,8 +87,9 @@ The chat and topic IDs don't change when the token does.
 
 All state is in the `emgs-data` volume: `state.json` and `state.json.key`.
 
-- **Losing both** is harmless. The next run saves current statuses again,
-  without alerts. Only the "changed at" times are lost.
+- **Losing both** is harmless. The next run saves current statuses again and
+  posts each once, as on a first check, with no change alerts. The "changed
+  at" times and failure counts are lost.
 - **Back up both together, or neither.** The key is what links state entries
   to passports. Keep backups private, like the volume itself.
 

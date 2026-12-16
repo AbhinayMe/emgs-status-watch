@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import subprocess
@@ -47,7 +48,19 @@ def test_list_nationalities(monkeypatch, site, capsys):
     assert "IN  INDIA" in capsys.readouterr().out.splitlines()
 
 
-def test_settings_problems_exit_2(monkeypatch, capsys):
+@pytest.fixture
+def no_running_forever(monkeypatch):
+    """If a start-up check regressed, these would run forever: fail instead."""
+    from emgs_watch import bot, watcher
+
+    def forever(*args, **kwargs):
+        raise AssertionError("started running instead of exiting")
+
+    monkeypatch.setattr(watcher, "watch_forever", forever)
+    monkeypatch.setattr(bot, "run_bot_forever", forever)
+
+
+def test_settings_problems_exit_2(monkeypatch, capsys, no_running_forever):
     assert run(monkeypatch, "--show") == 2
     assert "Set EMGS_APPLICATIONS" in capsys.readouterr().err
     monkeypatch.setenv("EMGS_APPLICATIONS", "A1234567:IN")
@@ -55,17 +68,19 @@ def test_settings_problems_exit_2(monkeypatch, capsys):
     assert run(monkeypatch, "--loop") == 2
 
 
-def test_bot_needs_a_token(monkeypatch, capsys):
+def test_bot_needs_a_token(monkeypatch, capsys, no_running_forever):
     assert run(monkeypatch, "--bot") == 2
     assert "needs TELEGRAM_BOT_TOKEN" in capsys.readouterr().err
 
 
-def test_one_check_for_cron(monkeypatch, site, tmp_path):
+def test_one_check_for_cron(monkeypatch, site, tmp_path, capsys):
     site.results["A1234567"] = "result_issue"
     monkeypatch.setenv("EMGS_APPLICATIONS", "A1234567:IN")
     monkeypatch.setenv("EMGS_STATE_FILE", str(tmp_path / "state.json"))
     assert run(monkeypatch, "--env-file", os.devnull) == 0
-    assert (tmp_path / "state.json").exists()
+    assert "=== EMGS current status: …4567 (IN)" in capsys.readouterr().out  # the first check is posted
+    [entry] = json.loads((tmp_path / "state.json").read_text())["apps"].values()
+    assert entry["status"].startswith("Status: Pending additional document from institution (20%)")
 
 
 def test_test_notify_needs_a_channel(monkeypatch):
@@ -109,12 +124,16 @@ def test_sigterm_stops_cleanly():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EMGS_", "TELEGRAM_", "NTFY_"))}
     env["PYTHONPATH"] = str(ROOT / "src")
     proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env=env)
-    assert proc.stdout.readline() == "ready\n"
-    started = time.monotonic()
-    proc.send_signal(signal.SIGTERM)
-    assert proc.wait(timeout=10) == 0
-    assert time.monotonic() - started < 5
-    assert proc.stdout.read() == "Stopping.\n"
+    try:
+        assert proc.stdout.readline() == "ready\n"  # the child exits within 30 s whatever happens
+        started = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=10) == 0
+        assert time.monotonic() - started < 5
+        assert proc.stdout.read() == "Stopping.\n"
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def test_exit_codes(monkeypatch):

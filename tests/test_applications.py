@@ -59,6 +59,13 @@ def test_keys_are_keyed_fingerprints():
     assert app.old_key == hashlib.sha256(b"A1234567:IN").hexdigest()[:16]
 
 
+def test_fingerprints_match_the_previous_versions():
+    """Saved state is found by these values: if they change, every entry is lost."""
+    app = Application("A1234567", "IN")
+    assert app.key(bytes(range(32))) == "e44c473f6860d3fbe504"
+    assert app.old_key == "2a2aea9154f93ab3"
+
+
 def test_telegram_topic(monkeypatch):
     monkeypatch.setenv("TELEGRAM_TOPIC_ID", "7")
     assert Application("A1234567", "IN").telegram_topic == "7"

@@ -11,5 +11,6 @@ for whoever runs it day to day or works on the code.
 | [Development guide](development.md) | set up the code, make a change and get it merged |
 | [Testing](testing.md) | run the tests, write new ones, and know what each kind of test is for |
 
-Settings are documented once, in [`.env.example`](../.env.example), and
-explained in the main README's [Settings](../README.md#1-settings) section.
+Settings are documented in [`.env.example`](../.env.example) and explained in
+the main README's [Settings](../README.md#1-settings) section. The docstring at
+the top of `src/emgs_watch/cli.py` lists them too: keep the three in step.

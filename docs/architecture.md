@@ -25,7 +25,10 @@ flowchart LR
         watcher --> storage
         watcher --> layout
         bot --> layout
+        bot --> parser
         watcher --> alerts
+        cli -.->|one-off commands| client
+        cli -.-> alerts
         alerts --> telegram
         bot --> telegram
     end
@@ -70,7 +73,7 @@ sequenceDiagram
     C->>P: visible text of div.col-main, passport masked
     P-->>W: summary (status, %, explanation, issues, latest update)
     W->>S: compare with the saved summary
-    alt first check, or startup message
+    alt first check or startup (if EMGS_STARTUP_MESSAGE)
         W->>A: post the current status
     else summary differs
         W->>A: "What changed" alert
@@ -81,15 +84,17 @@ sequenceDiagram
 ```
 
 A failed check, such as the site being down or a maintenance page, is never
-treated as a change. After `EMGS_FAIL_ALERT_AFTER` of failures in a row, one
-warning goes out.
+treated as a change. Once an application's checks have kept failing for
+`EMGS_FAIL_ALERT_AFTER` (6h by default; 0 turns it off), one warning goes out.
+An entry saved by an old version that kept the whole page is updated to a
+summary quietly, with no change alert.
 
 ## What is stored, and what isn't
 
 | Data | Where | Kept? |
 |---|---|---|
 | Passport numbers | Environment only (`EMGS_APPLICATIONS`) | Never written to disk or logs. Alerts show the last 4 characters at most |
-| Applicant name, application and document numbers | The result page | Dropped by the parser; never shown, sent or saved |
+| Applicant name, application and document numbers | The result page | Left out of the summary and History; never sent or saved. Only `--show --raw` prints them, locally |
 | Last-seen summary per application | `state.json` | Yes, keyed by an HMAC fingerprint of passport + nationality |
 | Fingerprint key | `state.json.key` (mode 600) | Yes, random, created on first run |
 | Bot lookups | Telegram button data only | The bot itself saves nothing. Check again and History carry the passport in the button's `callback_data` |
@@ -105,13 +110,14 @@ warning goes out.
       "label": "Alice",
       "failures": 0,
       "checked_at": "2026-12-16T13:00:00",
-      "changed_at": "2026-12-10T09:00:00",
-      "failing_since": "…",
-      "fail_alerted": true
+      "changed_at": "2026-12-10T09:00:00"
     }
   }
 }
 ```
+
+While checks are failing, `failures` counts them and `failing_since` and
+`fail_alerted` are added; the next good check removes them.
 
 `format: 2` means `status` is a summary. When the watcher meets an older file,
 it upgrades it quietly, without alerts:
@@ -121,7 +127,8 @@ it upgrades it quietly, without alerts:
 - entries without `format`, which held the whole page.
 
 A damaged file is moved aside as `state.json.broken-<time>`, and the watcher
-starts fresh, again without alerts. The saved summary is plain text, never
+starts fresh. No change alerts go out, but each application's current status
+is posted once, as on a first check (unless `EMGS_STARTUP_MESSAGE=false`). The saved summary is plain text, never
 Telegram HTML, so a change to the message layout can never cause a change
 alert.
 
@@ -139,8 +146,10 @@ alert.
 - **Polling, not webhooks, for the bot.** The bot needs no domain, TLS or open
   port, which suits a Coolify background worker. Only one process may poll a
   bot token at a time, so `--telegram-ids` and the running bot conflict.
-- **Never exit on its own in `--loop` mode.** Docker would restart it, and every
-  restart would check the site again. Settings errors send one notice, then
-  wait to be fixed.
+- **Once running, `--loop` never exits on its own.** Docker would restart it,
+  and every restart would check the site again. A settings error found during a
+  check sends one notice, then waits to be fixed. A settings error found at
+  startup exits with code 2, so Docker restarts it and the error repeats in the
+  logs.
 - **SIGTERM exits at once.** State files are replaced atomically, so stopping
   mid-round loses nothing.

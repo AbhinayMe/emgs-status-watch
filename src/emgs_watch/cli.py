@@ -57,8 +57,8 @@ Usage:
 
 Each check submits the public "Track My Application" form, which includes
 ticking the box that agrees to the tracker's terms and privacy policy.
-An application's first check saves its status without alerting. After that,
-an alert goes out only when it changes. Only the status, percentage,
+An application's first check saves its status and posts it once (unless
+EMGS_STARTUP_MESSAGE=false). After that, an alert goes out only when it changes. Only the status, percentage,
 explanation, open issues and latest update are kept from the result page;
 names and document/application numbers are dropped. Alerts name each
 application by its label and the end of the passport number (4 characters at

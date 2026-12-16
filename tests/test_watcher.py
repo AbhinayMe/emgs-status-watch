@@ -1,4 +1,6 @@
 import json
+import pathlib
+import shutil
 
 import pytest
 
@@ -8,6 +10,7 @@ from emgs_watch.config import ConfigError
 
 from conftest import page_text
 
+STATE_DIR = pathlib.Path(__file__).parent / "state"
 ALICE = Application("A1234567", "IN", "Alice")
 BOB = Application("B7654321", "NG", topic="42")
 ISSUE = parser.summarize(page_text("result_issue"))
@@ -86,6 +89,7 @@ def test_startup_message_off(statuses, alerts_sent, state_file, monkeypatch):
 
 def test_failures_warn_once_after_the_limit(statuses, alerts_sent, state_file, monkeypatch):
     monkeypatch.setenv("EMGS_FAIL_ALERT_AFTER", "0")  # 0: never warn
+    monkeypatch.setenv("TELEGRAM_TOPIC_ID", "7")  # failure warnings go to the default topic
     statuses["A1234567"] = RuntimeError("site down")
     assert not watcher.run_round([ALICE], state_file, set(), 3600)
     assert alerts_sent == []
@@ -96,7 +100,7 @@ def test_failures_warn_once_after_the_limit(statuses, alerts_sent, state_file, m
     storage.save_state(state_file, state)
     watcher.run_round([ALICE], state_file, set(), 3600)
     watcher.run_round([ALICE], state_file, set(), 3600)
-    assert [t for t, _, _ in alerts_sent] == ["EMGS watcher: checks are failing"]
+    assert [(t, topic) for t, topic, _ in alerts_sent] == [("EMGS watcher: checks are failing", "7")]
     assert saved(state_file, ALICE)["failures"] == 3
 
     statuses["A1234567"] = ISSUE  # works again: the failure count and warning reset
@@ -127,29 +131,36 @@ def test_settings_problems_stop_the_round(statuses, state_file, monkeypatch):
 # --- saved state from earlier versions: a redeploy must not send false change alerts
 
 
+def copy_previous_version_state(state_file):
+    """tests/state holds a state file and key written by the single-script version
+    (af5f795) after one check of tests/pages/result_issue.html for Alice. They are
+    fixed files, so a change to fingerprints or summaries can't go unnoticed."""
+    for suffix in ("", ".key"):
+        shutil.copy(STATE_DIR / f"previous_version.json{suffix}", state_file + suffix)
+
+
 def test_state_saved_by_the_previous_version_sends_no_alert(statuses, alerts_sent, state_file):
-    """A state file exactly as the single-script version wrote it."""
-    secret = bytes(range(32))
-    with open(state_file + ".key", "w") as f:
-        f.write(secret.hex() + "\n")
-    with open(state_file, "w") as f:
-        json.dump(
-            {
-                "apps": {
-                    ALICE.key(secret): {
-                        "status": ISSUE,
-                        "failures": 0,
-                        "label": "Alice",
-                        "format": 2,
-                        "checked_at": "2026-12-16T10:00:00",
-                    }
-                }
-            },
-            f,
-        )
+    copy_previous_version_state(state_file)
     statuses["A1234567"] = ISSUE
     watcher.run_round([ALICE], state_file, set(), 3600)
     assert alerts_sent == []
+    assert list(storage.load_state(state_file)["apps"]) == ["e44c473f6860d3fbe504"]
+
+
+def test_redeploy_with_previous_version_state_posts_only_the_startup_message(statuses, alerts_sent, state_file):
+    """What a redeploy does: watch_forever announces every application once."""
+    copy_previous_version_state(state_file)
+    statuses["A1234567"] = ISSUE
+    watcher.run_round([ALICE], state_file, {ALICE}, 3600)
+    assert [title for title, _, _ in alerts_sent] == ["EMGS current status: Alice (…4567)"]
+
+
+def test_redeploy_over_whole_page_state_posts_only_the_startup_message(statuses, alerts_sent, state_file):
+    secret = storage.load_secret(state_file)
+    storage.save_state(state_file, {"apps": {ALICE.key(secret): {"status": "the whole page", "failures": 0}}})
+    statuses["A1234567"] = ISSUE
+    watcher.run_round([ALICE], state_file, {ALICE}, 3600)
+    assert [title for title, _, _ in alerts_sent] == ["EMGS current status: Alice (…4567)"]
 
 
 def test_old_whole_page_format_is_updated_quietly(statuses, alerts_sent, state_file):

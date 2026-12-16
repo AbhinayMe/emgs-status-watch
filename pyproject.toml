@@ -12,7 +12,7 @@ requires-python = ">=3.9"
 dependencies = []  # standard library only
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff==0.16.9"]
 
 [project.scripts]
 emgs-status-watch = "emgs_watch.cli:run"

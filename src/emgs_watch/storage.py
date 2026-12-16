@@ -25,7 +25,8 @@ def load_state(path):
 
 def set_aside(path, reason):
     """Keeps a damaged state file for inspection and starts fresh. Each
-    application's next check is then saved quietly as its new starting point."""
+    application's next check is then saved as its new starting point, with no
+    change alert."""
     broken = f"{path}.broken-{datetime.now():%Y%m%d-%H%M%S}"
     os.replace(path, broken)
     print(
