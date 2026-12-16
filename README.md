@@ -157,6 +157,8 @@ Next to it, **📜 History** replies with everything EMGS shows for the
 application, newest first: each row of the progress table (date, status and
 remark) and every entry of each open issue, with its comment. It's looked up
 fresh from the site, so it counts toward the 30-second wait like any lookup.
+A history too long for one Telegram message continues in the next (up to 3);
+beyond that, the oldest entries are counted and it links to the EMGS site.
 
 - **In a private chat** with the bot, the `/status` can be left out:
   `A1234567 IN` is enough. `/start` or `/help` shows how to use it, and

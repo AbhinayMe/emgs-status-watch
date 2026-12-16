@@ -622,13 +622,16 @@ def app_heading(app, icon=""):
     return f"{lead}<b>{who}</b> · <code>{escape(app.tail)}</code> {flag(app.nationality)}"
 
 
-def history_html(p, heading, limit=3900):
+HISTORY_MESSAGES = 3  # the most messages one History tap sends
+
+
+def history_html(p, heading, limit=3800, most=HISTORY_MESSAGES):
     """history_parts() as Telegram HTML, in the same style as render_html(): issue
-    entries with their comments quoted, then the progress table. Telegram allows
-    4,096 characters and a cut message can't be read, so entries past the limit are
-    left out whole, oldest of each list first, and counted."""
+    entries with their comments quoted, then the progress table. Returns a list of
+    messages: Telegram allows 4,096 characters a message and a cut one can't be
+    read, so a long history goes on in the next message, between whole entries.
+    Past `most` messages, the oldest entries are left out and counted."""
     status = re.sub(r"^Status: ", "", p["status"])
-    text = "\n".join([heading, "", f"<b>{escape(status)}</b>"])
     sections = []
     for name, entries in p["issues"]:
         rows = []
@@ -638,23 +641,30 @@ def history_html(p, heading, limit=3900):
                 fold = " expandable" if len(comment) > 220 else ""
                 row += f"\n<blockquote{fold}>{escape(numbered_lines(comment))}</blockquote>"
             rows.append(row)
-        sections.append((f"\n📌 <b>{escape(name)}</b>", rows, "older entry(ies) of this issue"))
-    sections.append(("\n🗓 <b>Progress history</b>" if p["progress"] else
-                     "\n🗓 No progress history is shown yet.",
+        sections.append((f"📌 <b>{escape(name)}</b>", rows))
+    sections.append(("🗓 <b>Progress history</b>" if p["progress"] else
+                     "🗓 No progress history is shown yet.",
                      [f"• {escape(d)}: {escape(st)}" + (f"\n   <i>{escape(r)}</i>" if r else "")
-                      for d, st, r in p["progress"]], "older progress update(s)"))
-    note = "\n<i>…and {} {}, too long for one message.</i>"
-    for title, rows, what in sections:
-        if len(text) + len(title) + 80 > limit:
-            text += note.format(len(rows), what.replace("older ", "")) if rows else ""
-            continue
-        text += "\n" + title
-        for n, row in enumerate(rows):
-            if len(text) + len(row) + 80 > limit:
-                text += note.format(len(rows) - n, what)
-                break
+                      for d, st, r in p["progress"]]))
+
+    messages, text = [], "\n".join([heading, "", f"<b>{escape(status)}</b>"])
+    left = sum(len(rows) for _, rows in sections)
+    room = 200  # kept free for the closing note
+    for title, rows in sections:
+        text += "\n\n" + title
+        for row in rows:
+            if len(text) + len(row) + room > limit:
+                if len(messages) + 1 >= most:
+                    messages.append(text + f"\n\n<i>…and {left} older entr{'y' if left == 1 else 'ies'} "
+                                    "not shown here. See the full history on the EMGS site:</i>\n"
+                                    + FORM_URL)
+                    return messages
+                messages.append(text + "\n<i>(continued below)</i>")
+                text = f"{heading}\n\n{title} <i>(continued)</i>"
             text += "\n" + row
-    return text
+            left -= 1
+    messages.append(text)
+    return messages
 
 
 # One EMGS lookup at a time, so the watcher and the bot never hit the site at once.
@@ -1027,7 +1037,7 @@ def again_button(app):
 
 
 def bot_history(app):
-    """Looks up one application's full history and returns the reply, as Telegram HTML."""
+    """Looks up one application's full history: a list of messages, Telegram HTML."""
     try:
         with SITE_LOCK:
             text = _check_status(app, raw=True)
@@ -1035,11 +1045,12 @@ def bot_history(app):
     except Exception as e:
         print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: history lookup failed: {e}",
               file=sys.stderr, flush=True)
-        return "I couldn't get the history from the EMGS site just now. Please try again in a few minutes."
+        return ["I couldn't get the history from the EMGS site just now. Please try again in a few minutes."]
     if parts is None:
-        return f"EMGS has no record for passport {escape(app.tail)} ({app.nationality})."
-    return history_html(parts, app_heading(app, "📜"),
-                        limit=3800) + f"\n\n<i>As of {datetime.now():%d/%m/%Y %H:%M}</i>"
+        return [f"EMGS has no record for passport {escape(app.tail)} ({app.nationality})."]
+    messages = history_html(parts, app_heading(app, "📜"))
+    messages[-1] += f"\n\n<i>As of {datetime.now():%d/%m/%Y %H:%M}</i>"
+    return messages
 
 
 class Bot:
@@ -1254,7 +1265,10 @@ class Bot:
         app, problem = self.tapped_app(chat_id, data)
         if not app:
             return problem, None
-        return "Getting the history…", lambda: self.reply(msg, bot_history(app), html=True)
+        def post():
+            for text in bot_history(app):  # a long history comes as a few messages, in order
+                self.reply(msg, text, html=True)
+        return "Getting the history…", post
 
     def edit(self, msg, text, markup=None, html=False):
         params = {"chat_id": msg["chat"]["id"], "message_id": msg["message_id"],
