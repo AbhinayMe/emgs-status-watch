@@ -374,6 +374,11 @@ ruff format .       # formatting
 GitHub Actions runs the lint, the tests (Python 3.9 to 3.13) and a Docker
 build on every pull request.
 
+More in [`docs/`](docs/README.md): the [architecture](docs/architecture.md),
+an [operations runbook](docs/operations.md) (health checks, deploys,
+rollback, fixing problems), the [development guide](docs/development.md)
+and [testing](docs/testing.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
