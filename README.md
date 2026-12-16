@@ -53,7 +53,7 @@ All settings are environment variables (see `.env.example`):
 | `NTFY_TOPIC` / `NTFY_SERVER` / `NTFY_TOKEN` | | optional, instead of or as well as Telegram |
 | `EMGS_CHECK_INTERVAL` | `30m` | how often to check: `15m`, `30m`, `1h`, `6h`, `1d`… Default `1h`, minimum `10m` |
 | `EMGS_FAIL_ALERT_AFTER` | `6h` | warn once if checks keep failing this long; `0` = never |
-| `EMGS_STARTUP_MESSAGE` | `on` | post current statuses when the watcher starts; `off` for change alerts only |
+| `EMGS_STARTUP_MESSAGE` | `true` | `true`: post current statuses when the watcher starts; `false`: change alerts only |
 
 In each application entry:
 - **label** (optional): a name for the alerts.
@@ -178,7 +178,7 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    | `NTFY_TOPIC` | leave empty for Telegram only |
    | `EMGS_CHECK_INTERVAL` | `1h` |
    | `EMGS_FAIL_ALERT_AFTER` | `6h` |
-   | `EMGS_STARTUP_MESSAGE` | `on` (post current statuses when it starts), or `off` |
+   | `EMGS_STARTUP_MESSAGE` | `true` (post current statuses when it starts), or `false` |
 
    Click **Import 8 Variables**, then **Continue**. Leave the domain empty: this
    is a background worker, not a website.
@@ -215,7 +215,7 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
   for new commits unless you add a webhook.
 - Statuses are kept in the `emgs-data` volume, so redeploys don't cause false
   "changed" alerts. Each start does post the current statuses once (turn that
-  off with `EMGS_STARTUP_MESSAGE=off`).
+  off with `EMGS_STARTUP_MESSAGE=false`).
 - Coolify may show the status as **Running (unknown)**: the container has no
   health check because it isn't a website. The logs show the real state.
 

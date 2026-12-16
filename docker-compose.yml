@@ -16,8 +16,8 @@ services:
       # How often: 15m, 30m, 1h, 6h, 1d... (minimum 10m)
       - EMGS_CHECK_INTERVAL=${EMGS_CHECK_INTERVAL:-1h}
       - EMGS_FAIL_ALERT_AFTER=${EMGS_FAIL_ALERT_AFTER:-6h}
-      # Post current statuses when the watcher starts (on/off)
-      - EMGS_STARTUP_MESSAGE=${EMGS_STARTUP_MESSAGE:-on}
+      # Post current statuses when the watcher starts (true/false)
+      - EMGS_STARTUP_MESSAGE=${EMGS_STARTUP_MESSAGE:-true}
     volumes:
       - emgs-data:/data
 

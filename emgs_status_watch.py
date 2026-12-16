@@ -25,7 +25,7 @@ Where alerts go (any or all; with none, changes are only printed):
 Startup message:
   EMGS_STARTUP_MESSAGE    In --loop mode, post each application's current status
                           when the watcher starts (deploy, redeploy, restart).
-                          Default: on. Set to off for change alerts only.
+                          true (default) or false, for change alerts only.
 
 How often:
   EMGS_CHECK_INTERVAL     Time between checks in --loop mode, e.g. 15m, 30m, 1h,
@@ -616,7 +616,10 @@ def save_state(path, state):
 # ---------------------------------------------------------------- main logic
 
 def startup_message_enabled():
-    return env("EMGS_STARTUP_MESSAGE", "on").lower() not in ("off", "false", "no", "0")
+    value = env("EMGS_STARTUP_MESSAGE", "true").lower()
+    if value not in ("true", "false"):
+        raise ConfigError(f"EMGS_STARTUP_MESSAGE must be true or false; got {value!r}.")
+    return value == "true"
 
 
 def run_round(apps, state_file, announce=None, every=None):
@@ -768,7 +771,8 @@ def main():
             return 0
 
         interval = check_interval() if args.loop else None
-        fail_alert_after()  # report a bad value now, not hours later
+        fail_alert_after()  # report bad values now, not hours later
+        startup_message_enabled()
         print(f"Watching {len(apps)} application(s): {', '.join(a.name for a in apps)}"
               + (f", checking every {describe(interval)}" if interval else ""), flush=True)
         if not (telegram_enabled() or ntfy_enabled()):
