@@ -50,6 +50,7 @@ Usage:
   python3 emgs_status_watch.py                 check once (use with cron)
   python3 emgs_status_watch.py --loop          keep running, check every EMGS_CHECK_INTERVAL
   python3 emgs_status_watch.py --show          print each current status
+  python3 emgs_status_watch.py --show --history  print every update and comment
   python3 emgs_status_watch.py --telegram-ids  list chats and topics your bot has seen
   python3 emgs_status_watch.py --test-notify   send a test alert to every channel
   python3 emgs_status_watch.py --bot           only run the lookup bot
@@ -85,6 +86,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
+import html as htmllib
 from html.parser import HTMLParser
 
 FORM_URL = "https://visa.educationmalaysia.gov.my/emgs/application/searchForm/"
@@ -428,16 +430,255 @@ def summarize(text):
     return "\n".join(out)
 
 
+TABLE_HEADS = {"No.", "Date", "Status", "Remark", "Comment", "Updated At"}
+
+
+def history_parts(text):
+    """The application's full trail from the result page's text: the status line,
+    every entry of each open issue and every row of the progress table, newest first
+    as the site lists them. Like summarize(), it leaves out the applicant's name and
+    document numbers, and raises RuntimeError if the page isn't a result.
+
+    Returns None for no record, else {"status": "Status: ...", "issues": [(name,
+    [(date, state, comment)])], "progress": [(date, status, remark)]}."""
+    lines = text.split("\n")
+    if NO_RECORD in lines:
+        return None
+    parts = {"status": summarize(text).split("\n")[0], "issues": [], "progress": []}
+
+    # Open issues: "1." / name / then (status / comment... / date) per entry.
+    j = after(lines, "Updated At")
+    while j is not None and j + 4 < len(lines) and re.fullmatch(r"\d+\.", lines[j]):
+        name, k, entries = lines[j + 1], j + 2, []
+        while k + 1 < len(lines) and not re.fullmatch(r"\d+\.", lines[k]) \
+                and not lines[k].startswith("Application ") and lines[k] not in TABLE_HEADS:
+            state, k, comment = lines[k], k + 1, []
+            while k < len(lines) and not DATE.fullmatch(lines[k]):
+                comment.append(lines[k])
+                k += 1
+            if k >= len(lines):
+                break
+            entries.append((lines[k], state, " ".join(comment)))
+            k += 1
+        parts["issues"].append((name, entries))
+        j = k
+
+    # Progress table: Date / Status / Remark header, then date / status / remark rows.
+    # A remark may be empty, or run over a few lines.
+    j = after(lines, "Remark")
+    while j is not None and j + 1 < len(lines) and DATE.fullmatch(lines[j]):
+        date, status, k, remark = lines[j], lines[j + 1], j + 2, []
+        while k < len(lines) and not DATE.fullmatch(lines[k]) and len(remark) < 3 \
+                and not lines[k].startswith("Application ") and lines[k] not in TABLE_HEADS:
+            remark.append(lines[k])
+            k += 1
+        parts["progress"].append((date, status, " ".join(remark)))
+        j = k
+    return parts
+
+
+def history(text):
+    """history_parts() as plain text, for --show --history."""
+    p = history_parts(text)
+    if p is None:
+        return NO_RECORD
+    out = [p["status"]]
+    for name, entries in p["issues"]:
+        out.append(f"\nIssue: {name}")
+        out += [f" • {d}: {st}" + (f"\n   {c}" if c else "") for d, st, c in entries]
+    out.append("\nProgress history:" if p["progress"] else "\nNo progress history is shown yet.")
+    out += [f" • {d}: {st}" + (f"\n   {r}" if r else "") for d, st, r in p["progress"]]
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- Telegram layout
+
+def escape(text):
+    """Text made safe for Telegram HTML."""
+    return htmllib.escape(text, quote=False)
+
+
+def progress_bar(percent, cells=10):
+    filled = max(0, min(cells, int(int(percent) * cells / 100 + 0.5)))
+    return "▰" * filled + "▱" * (cells - filled)
+
+
+def parse_summary(summary):
+    """Splits summarize()'s lines back into parts, for laying them out."""
+    parts = {"status": "", "percent": "", "explanation": "", "issues": [], "latest": None}
+    lines = summary.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        nxt = lines[i + 1] if i + 1 < len(lines) else None
+        follows = nxt is not None and not re.match(r"(Status|Issue|Latest update): ", nxt)
+        if m := re.fullmatch(r"Status: (.*?)(?: \((\d{1,3})%\))?", line):
+            parts["status"], parts["percent"] = m[1], m[2] or ""
+            if follows:
+                parts["explanation"], i = nxt, i + 1
+        elif m := re.fullmatch(r"Issue: (.*): (.*?) \(updated (.*)\)", line):
+            parts["issues"].append({"name": m[1], "state": m[2], "date": m[3],
+                                    "comment": nxt if follows else ""})
+            i += 1 if follows else 0
+        elif m := re.fullmatch(r"Latest update: ([\d/]+): (.*)", line):
+            parts["latest"] = (m[1], m[2])
+        i += 1
+    return parts
+
+
+def numbered_lines(text):
+    """Puts each "1) ... 2) ..." point of a long comment on its own line."""
+    return re.sub(r"\s+(?=\d{1,2}\)\s)", "\n", text.strip())
+
+
+def status_icon(parts):
+    if any(x["state"].lower() == "open" for x in parts["issues"]):
+        return "⚠️"
+    if parts["percent"] == "100":
+        return "✅"
+    return "⏳"
+
+
+def render_html(summary, heading, footer=""):
+    """The Telegram version of a summary: the status in bold with a progress bar,
+    open issues set apart, long comments folded, and the latest update only when
+    it says something the status doesn't. Telegram HTML; every value is escaped."""
+    out = [heading]
+    if summary == NO_RECORD:
+        return "\n".join(out + ["", "EMGS has no record for this passport."])
+    p = parse_summary(summary)
+    if not p["status"]:  # not a layout we know: show it as it is
+        return "\n".join(out + ["", escape(summary)] + (["", footer] if footer else []))
+    out += ["", f"{status_icon(p)} <b>{escape(p['status'])}</b>"]
+    if p["percent"]:
+        out.append(f"{progress_bar(p['percent'])}  {p['percent']}%")
+    if p["explanation"]:
+        out += ["", f"<i>{escape(p['explanation'])}</i>"]
+    for issue in p["issues"]:
+        out += ["", f"📌 <b>{escape(issue['name'])}</b>: {escape(issue['state'])}",
+                f"Updated {escape(issue['date'])}"]
+        if issue["comment"]:
+            comment = escape(numbered_lines(issue["comment"]))
+            fold = " expandable" if len(issue["comment"]) > 220 else ""
+            out.append(f"<blockquote{fold}>{comment}</blockquote>")
+    if p["latest"]:
+        date, text = p["latest"]
+        if text.strip().lower() == p["status"].strip().lower():
+            out += ["", f"🗓 Last updated {escape(date)}"]
+        else:
+            out += ["", f"🗓 Last update, {escape(date)}: {escape(text)}"]
+    if footer:
+        out += ["", footer]
+    return "\n".join(out)
+
+
+def what_changed(before, after):
+    """What differs between two summaries, as (status changed?, lines in plain
+    text, the same lines in Telegram HTML), so an alert can say why it was sent:
+    e.g. only an issue's date moved, with the same comment."""
+    plain, html = [], []
+
+    def add(text, markup=None):
+        plain.append(text)
+        html.append(markup if markup is not None else escape(text))
+
+    if NO_RECORD in (before, after):
+        add("EMGS now has no record for this passport." if after == NO_RECORD
+            else "EMGS now has a record for this passport.")
+        return True, plain, html
+    b, a = parse_summary(before), parse_summary(after)
+    show = lambda p: p["status"] + (f" ({p['percent']}%)" if p["percent"] else "")
+    status_changed = (b["status"], b["percent"]) != (a["status"], a["percent"])
+    if status_changed:
+        add(f"Status: {show(b)} → {show(a)}",
+            f"Status: <s>{escape(show(b))}</s> → <b>{escape(show(a))}</b>")
+    elif b["explanation"] != a["explanation"]:
+        add("EMGS's explanation of the status changed.")
+    old = {i["name"]: i for i in b["issues"]}
+    new = {i["name"]: i for i in a["issues"]}
+    for name, i in new.items():
+        was = old.get(name)
+        if not was:
+            add(f"New issue: {name} ({i['state']})")
+            continue
+        if was["state"] != i["state"]:
+            add(f"{name}: {was['state']} → {i['state']}")
+        if was["comment"] != i["comment"]:
+            add(f"{name}: new comment (updated {i['date']})")
+        elif was["date"] != i["date"]:
+            add(f"{name}: updated {was['date']} → {i['date']}, with the same comment")
+    for name in old.keys() - new.keys():
+        add(f"Issue no longer listed: {name}")
+    if b["latest"] != a["latest"] and a["latest"]:
+        add(f"New progress update, {a['latest'][0]}: {a['latest'][1]}")
+    if not plain:  # something else in the summary moved
+        add("Some details on the EMGS page changed.")
+    return status_changed, plain, html
+
+
+def app_heading(app, icon=""):
+    who = escape(app.label) if app.label else "Passport"
+    lead = f"{icon} " if icon else ""
+    return f"{lead}<b>{who}</b> · <code>{escape(app.tail)}</code> {flag(app.nationality)}"
+
+
+HISTORY_MESSAGES = 3  # the most messages one History tap sends
+
+
+def history_html(p, heading, limit=3800, most=HISTORY_MESSAGES):
+    """history_parts() as Telegram HTML, in the same style as render_html(): issue
+    entries with their comments quoted, then the progress table. Returns a list of
+    messages: Telegram allows 4,096 characters a message and a cut one can't be
+    read, so a long history goes on in the next message, between whole entries.
+    Past `most` messages, the oldest entries are left out and counted."""
+    status = re.sub(r"^Status: ", "", p["status"])
+    sections = []
+    for name, entries in p["issues"]:
+        rows = []
+        for date, state, comment in entries:
+            row = f"• {escape(date)}: {escape(state)}"
+            if comment:
+                fold = " expandable" if len(comment) > 220 else ""
+                row += f"\n<blockquote{fold}>{escape(numbered_lines(comment))}</blockquote>"
+            rows.append(row)
+        sections.append((f"📌 <b>{escape(name)}</b>", rows))
+    sections.append(("🗓 <b>Progress history</b>" if p["progress"] else
+                     "🗓 No progress history is shown yet.",
+                     [f"• {escape(d)}: {escape(st)}" + (f"\n   <i>{escape(r)}</i>" if r else "")
+                      for d, st, r in p["progress"]]))
+
+    messages, text = [], "\n".join([heading, "", f"<b>{escape(status)}</b>"])
+    left = sum(len(rows) for _, rows in sections)
+    room = 200  # kept free for the closing note
+    for title, rows in sections:
+        text += "\n\n" + title
+        for row in rows:
+            if len(text) + len(row) + room > limit:
+                if len(messages) + 1 >= most:
+                    messages.append(text + f"\n\n<i>…and {left} older entr{'y' if left == 1 else 'ies'} "
+                                    "not shown here. See the full history on the EMGS site:</i>\n"
+                                    + FORM_URL)
+                    return messages
+                messages.append(text + "\n<i>(continued below)</i>")
+                text = f"{heading}\n\n{title} <i>(continued)</i>"
+            text += "\n" + row
+            left -= 1
+    messages.append(text)
+    return messages
+
+
 # One EMGS lookup at a time, so the watcher and the bot never hit the site at once.
 SITE_LOCK = threading.Lock()
 
 
-def check_status(app, raw=False):
+def check_status(app, raw=False, full=False):
+    """The summary of the result page; with full, its whole history();
+    with raw, all its text."""
     with SITE_LOCK:
-        return _check_status(app, raw)
+        return _check_status(app, raw, full)
 
 
-def _check_status(app, raw=False):
+def _check_status(app, raw=False, full=False):
     opener = http_opener()
     page, form_key = get_form_page(opener)  # also sets the session cookie
     codes = nationalities(page)
@@ -456,7 +697,9 @@ def _check_status(app, raw=False):
     text = app.redact(parser.text())
     if not parser.found or not text:
         raise RuntimeError("The result page had no readable status; the page layout may have changed.")
-    return text if raw else summarize(text)
+    if raw:
+        return text
+    return history(text) if full else summarize(text)
 
 
 # ---------------------------------------------------------------- alerts
@@ -503,14 +746,46 @@ def telegram_call(method, params, timeout=30):
     return reply["result"]
 
 
-def send_telegram(text, topic=""):
+def send_telegram(text, topic="", html=False, fallback=None):
+    """Sends a message; with html=True, text is Telegram HTML. If Telegram can't
+    read the HTML, fallback (plain text) is sent instead, so no alert is lost."""
     chat_id = env("TELEGRAM_CHAT_ID")
     if not chat_id:
         raise RuntimeError("TELEGRAM_CHAT_ID isn't set (run with --telegram-ids)")
     params = {"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True}
     if topic:
         params["message_thread_id"] = int(topic)
-    telegram_call("sendMessage", params)
+    if html:
+        params["parse_mode"] = "HTML"
+    try:
+        telegram_call("sendMessage", params)
+    except RuntimeError as e:
+        if not (html and fallback and "parse" in str(e).lower()):
+            raise
+        print(f"(Telegram couldn't read the formatted message, sent it plain: {e})", file=sys.stderr)
+        params.pop("parse_mode")
+        params["text"] = fallback[:4000]
+        telegram_call("sendMessage", params)
+
+
+def plain_text(html_text):
+    """Telegram HTML back to plain text: tags dropped, entities read."""
+    return htmllib.unescape(re.sub(r"<[^>]+>", "", html_text))
+
+
+def telegram_call_html(method, params):
+    """telegram_call() for a message that may be Telegram HTML. If Telegram can't
+    read the HTML, the same words are sent as plain text, so a reply never goes
+    missing."""
+    try:
+        return telegram_call(method, params)
+    except RuntimeError as e:
+        if params.get("parse_mode") != "HTML" or "parse" not in str(e).lower():
+            raise
+        print(f"(Telegram couldn't read the formatted message, sent it plain: {e})", file=sys.stderr)
+        plain = dict(params, text=plain_text(params["text"]))
+        plain.pop("parse_mode")
+        return telegram_call(method, plain)
 
 
 def send_ntfy(title, message):
@@ -526,8 +801,9 @@ def send_ntfy(title, message):
     urllib.request.urlopen(req, timeout=30).close()
 
 
-def notify(title, message, topic=""):
-    """Prints the alert and sends it to every configured channel; a failed channel never stops checks."""
+def notify(title, message, topic="", html=None):
+    """Prints the alert and sends it to every configured channel; a failed channel never stops checks.
+    html: a formatted Telegram version of the alert; the other channels get title and message."""
     print(f"\n=== {title} ({datetime.now():%Y-%m-%d %H:%M}) ===\n{message}\n", flush=True)
     try:
         if platform.system() == "Darwin":
@@ -539,7 +815,11 @@ def notify(title, message, topic=""):
         print(f"(desktop notification failed: {e})", file=sys.stderr)
     if telegram_enabled():
         try:
-            send_telegram(f"{title}\n\n{message}", topic)
+            plain = f"{title}\n\n{message}"
+            if html:
+                send_telegram(html, topic, html=True, fallback=plain)
+            else:
+                send_telegram(plain, topic)
         except Exception as e:
             print(f"(Telegram message failed: {e})", file=sys.stderr)
     if ntfy_enabled():
@@ -647,7 +927,8 @@ BOT_HELP = (
     "/status A1234567 IN: the same in one line (the country can also be its name, "
     "e.g. India). In a private chat you can leave out /status.\n"
     "/cancel: stop a /track you've started.\n\n"
-    "Each result has a Check again button. Passport numbers aren't saved or logged.")
+    "Each result has a Check again button, and a History button for every update "
+    "and comment EMGS shows. Passport numbers aren't saved or logged.")
 LOOKUP = re.compile(r"^(?P<pp>[A-Za-z0-9]{5,16})\s*[:\s,]\s*(?P<nat>[A-Za-z][A-Za-z .'()-]*)$")
 
 
@@ -702,16 +983,16 @@ class Countries:
 
 
 def bot_lookup(app):
-    """Looks up one application and returns the reply text."""
+    """Looks up one application and returns the reply, as Telegram HTML."""
     try:
         summary = check_status(app)
     except Exception as e:
         print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: lookup failed: {e}", file=sys.stderr, flush=True)
         return "I couldn't get the status from the EMGS site just now. Please try again in a few minutes."
     if summary == NO_RECORD:
-        return (f"EMGS has no record for passport {app.tail} ({app.nationality}). Check the number "
-                "and the country; a new application can take a few days to show up.")
-    return f"EMGS visa status for passport {app.tail} ({app.nationality}):\n\n{summary}"
+        return (f"EMGS has no record for passport {escape(app.tail)} ({app.nationality}). Check the "
+                "number and the country; a new application can take a few days to show up.")
+    return render_html(summary, app_heading(app))
 
 
 def resolve_country(countries, text):
@@ -723,14 +1004,14 @@ def resolve_country(countries, text):
               file=sys.stderr, flush=True)
         return None, "I couldn't reach the EMGS site just now. Please try again in a few minutes."
     if not code:
-        return None, (f"I don't know the country {text.strip()!r}. Use its two-letter code "
+        return None, (f"I don't know the country {escape(repr(text.strip()))}. Use its two-letter code "
                       "(e.g. IN for India, NG for Nigeria) or its full name as EMGS spells it.")
     return code, None
 
 
 def bot_answer(text, countries):
     """The reply to a one-line lookup (the words after /status, or a private message):
-    (text, the application looked up or None)."""
+    (text as Telegram HTML, the application looked up or None)."""
     m = LOOKUP.match(text.strip())
     if not m:
         return ("I need a passport number and a country, e.g.\n/status A1234567 IN\n\n"
@@ -747,10 +1028,29 @@ def flag(code):
 
 
 def again_button(app):
-    """The "Check again" button under a result. The passport rides in the button's
-    data, which Telegram keeps with the message; nothing is stored by the bot."""
-    return {"inline_keyboard": [[{"text": "🔄 Check again",
-                                  "callback_data": f"again:{app.passport}:{app.nationality}"}]]}
+    """The buttons under a result: Check again, and History. The passport rides in
+    the buttons' data, which Telegram keeps with the message; nothing is stored by
+    the bot."""
+    ref = f"{app.passport}:{app.nationality}"
+    return {"inline_keyboard": [[{"text": "🔄 Check again", "callback_data": f"again:{ref}"},
+                                 {"text": "📜 History", "callback_data": f"hist:{ref}"}]]}
+
+
+def bot_history(app):
+    """Looks up one application's full history: a list of messages, Telegram HTML."""
+    try:
+        with SITE_LOCK:
+            text = _check_status(app, raw=True)
+        parts = history_parts(text)
+    except Exception as e:
+        print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: history lookup failed: {e}",
+              file=sys.stderr, flush=True)
+        return ["I couldn't get the history from the EMGS site just now. Please try again in a few minutes."]
+    if parts is None:
+        return [f"EMGS has no record for passport {escape(app.tail)} ({app.nationality})."]
+    messages = history_html(parts, app_heading(app, "📜"))
+    messages[-1] += f"\n\n<i>As of {datetime.now():%d/%m/%Y %H:%M}</i>"
+    return messages
 
 
 class Bot:
@@ -764,24 +1064,26 @@ class Bot:
 
     # --- sending
 
-    def send(self, chat_id, text, reply_to=None, topic=None, markup=None):
+    def send(self, chat_id, text, reply_to=None, topic=None, markup=None, html=False):
         params = {"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True}
+        if html:
+            params["parse_mode"] = "HTML"
         if reply_to:
             params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
         if topic:
             params["message_thread_id"] = topic
         if markup:
             params["reply_markup"] = markup
-        return telegram_call("sendMessage", params)
+        return telegram_call_html("sendMessage", params)
 
-    def reply(self, msg, text, markup=None):
+    def reply(self, msg, text, markup=None, html=False):
         topic = msg.get("message_thread_id") if msg.get("is_topic_message") else None
-        return self.send(msg["chat"]["id"], text, msg["message_id"], topic, markup)
+        return self.send(msg["chat"]["id"], text, msg["message_id"], topic, markup, html)
 
-    def ask(self, msg, text, placeholder):
+    def ask(self, msg, text, placeholder, html=False):
         """A question whose answer box opens by itself; in a group, only for the asker."""
         return self.reply(msg, text, {"force_reply": True, "selective": True,
-                                      "input_field_placeholder": placeholder})
+                                      "input_field_placeholder": placeholder}, html)
 
     # --- rules
 
@@ -832,12 +1134,12 @@ class Bot:
             self.answer(msg, key, conv, text)
         else:  # /status PASSPORT COUNTRY, or the same in a private chat without /status
             if not LOOKUP.match(rest.strip()):
-                self.reply(msg, bot_answer(rest, self.countries)[0])  # explains the format
+                self.reply(msg, bot_answer(rest, self.countries)[0], html=True)  # explains the format
                 return
             if self.wait_reply(msg, chat["id"]):
                 return
             text, app = bot_answer(rest, self.countries)
-            self.reply(msg, text, again_button(app) if app else None)
+            self.reply(msg, text, again_button(app) if app else None, html=True)
 
     def wait_reply(self, msg, chat_id):
         """Replies and returns True if the chat must wait; otherwise starts its wait."""
@@ -863,7 +1165,7 @@ class Bot:
             return
         code, problem = resolve_country(self.countries, text)
         if problem:
-            self.ask(msg, problem + "\n\nWhich country? Or /cancel.", "e.g. India or IN")
+            self.ask(msg, problem + "\n\nWhich country? Or /cancel.", "e.g. India or IN", html=True)
             return
         self.finish(msg, key, conv, code)
 
@@ -873,7 +1175,7 @@ class Bot:
             return  # the conversation stays, so they can answer again after the wait
         del self.chats[key]
         app = Application(conv["passport"], code)
-        self.reply(msg, bot_lookup(app), again_button(app))
+        self.reply(msg, bot_lookup(app), again_button(app), html=True)
 
     def country_buttons(self):
         try:
@@ -901,6 +1203,8 @@ class Bot:
             note, work = self.tap_country(msg, (chat_id, sender.get("id")), data[3:])
         elif data.startswith("again:"):
             note, work = self.tap_again(msg, chat_id, data)
+        elif data.startswith("hist:"):
+            note, work = self.tap_history(msg, chat_id, data)
         try:
             telegram_call("answerCallbackQuery", {"callback_query_id": query["id"], "text": note})
         except RuntimeError as e:  # e.g. a tap from before a restart: still do the work
@@ -933,30 +1237,48 @@ class Bot:
             self.finish(msg, key, conv, code)
         return "Checking…", look_up
 
-    def tap_again(self, msg, chat_id, data):
-        """(the note shown on the tap, the work to do after it, or None)."""
+    def tapped_app(self, chat_id, data):
+        """(the application a button names, or None, and the note if it can't go ahead)."""
         _, passport, code = (data.split(":") + ["", ""])[:3]
         if not (re.fullmatch(r"[A-Z0-9]{5,16}", passport) and re.fullmatch(r"[A-Z]{2}", code)):
-            return "This button no longer works. Send /track to look it up again.", None
+            return None, "This button no longer works. Send /track to look it up again."
         wait = self.cooldown(chat_id)
         if wait:
-            return f"One lookup at a time, please: try again in {wait} seconds.", None
+            return None, f"One lookup at a time, please: try again in {wait} seconds."
         self.last_lookup[chat_id] = time.monotonic()
-        app = Application(passport, code)
+        return Application(passport, code), ""
+
+    def tap_again(self, msg, chat_id, data):
+        """(the note shown on the tap, the work to do after it, or None)."""
+        app, problem = self.tapped_app(chat_id, data)
+        if not app:
+            return problem, None
 
         def look_up():
             # Update the result in place, with the time, so it's clear it was rechecked.
-            self.edit(msg, f"{bot_lookup(app)}\n\nChecked again {datetime.now():%d/%m/%Y %H:%M}",
-                      again_button(app))
+            self.edit(msg, f"{bot_lookup(app)}\n\n<i>Checked again {datetime.now():%d/%m/%Y %H:%M}</i>",
+                      again_button(app), html=True)
         return "Checking…", look_up
 
-    def edit(self, msg, text, markup=None):
+    def tap_history(self, msg, chat_id, data):
+        """Posts the full history as a reply to the result, which stays as it is."""
+        app, problem = self.tapped_app(chat_id, data)
+        if not app:
+            return problem, None
+        def post():
+            for text in bot_history(app):  # a long history comes as a few messages, in order
+                self.reply(msg, text, html=True)
+        return "Getting the history…", post
+
+    def edit(self, msg, text, markup=None, html=False):
         params = {"chat_id": msg["chat"]["id"], "message_id": msg["message_id"],
                   "text": text[:4000], "disable_web_page_preview": True}
+        if html:
+            params["parse_mode"] = "HTML"
         if markup:
             params["reply_markup"] = markup
         try:
-            telegram_call("editMessageText", params)
+            telegram_call_html("editMessageText", params)
         except RuntimeError as e:
             if "not modified" not in str(e):
                 raise
@@ -1091,15 +1413,25 @@ def run_round(apps, state_file, announce=None, every=None):
                   flush=True)
         elif changed:
             entry["changed_at"] = now.isoformat(timespec="seconds")
-            notify(f"EMGS visa status changed: {app.name}",
-                   f"{text}\n\nBefore:\n{previous.splitlines()[0]}", app.telegram_topic)
+            # Say what moved: often it's only an issue's date, with the status the same.
+            moved, lines, marked = what_changed(previous, text)
+            kind = "Status changed" if moved else "Update"
+            notify(f"EMGS visa {'status changed' if moved else 'update'}: {app.name}",
+                   f"What changed:\n" + "\n".join(f"• {l}" for l in lines) + f"\n\nNow:\n{text}",
+                   app.telegram_topic,
+                   html=render_html(text, f"🔔 <b>{kind}</b>\n" + app_heading(app) + "\n\n"
+                                    + "<b>What changed</b>\n" + "\n".join(f"• {l}" for l in marked)))
         elif not migrated:
             print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: no change", flush=True)
         if not changed and startup_message_enabled() and (app in announce or previous is None):
             pace = f", checking every {describe(every)}" if every else ""
+            often = f"Checking every {describe(every)}".replace("every 1 ", "every ") if every \
+                else "Watching for changes"
             notify(f"EMGS current status: {app.name}",
                    f"{text}\n\nWatching for changes{pace}. "
-                   "You'll get a message here when anything changes.", app.telegram_topic)
+                   "You'll get a message here when anything changes.", app.telegram_topic,
+                   html=render_html(text, app_heading(app),
+                                    f"<i>{often}. You'll hear here when anything changes.</i>"))
         announce.discard(app)
         save_state(state_file, state)  # save as we go, so a crash loses nothing
 
@@ -1121,6 +1453,9 @@ def main():
     ap.add_argument("--raw", action="store_true",
                     help="with --show: print all the page's text (passport masked, names "
                          "included), to check what the summary is made from")
+    ap.add_argument("--history", action="store_true",
+                    help="with --show: print each application's full history (every "
+                         "progress update and issue comment) instead of the summary")
     ap.add_argument("--list-nationalities", action="store_true",
                     help="print the site's nationality codes and exit")
     ap.add_argument("--telegram-ids", action="store_true",
@@ -1184,7 +1519,7 @@ def main():
             for i, app in enumerate(apps):
                 if i:
                     time.sleep(PAUSE)
-                print(f"--- {app.name}\n{check_status(app, raw=args.raw)}")
+                print(f"--- {app.name}\n{check_status(app, raw=args.raw, full=args.history)}")
             return 0
 
         interval = check_interval() if args.loop else None

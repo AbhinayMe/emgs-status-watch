@@ -15,29 +15,44 @@ often as you choose (every hour by default) and keeps you posted on Telegram
   status. See [Status lookup bot](#status-lookup-bot-optional).
 
 Alerts name each passport by its label and the end of its number, e.g.
-`Bob (…4321)`, never the full number. Each alert holds only what matters:
+`Bob · …4321 🇮🇳`, never the full number. Each alert holds only what matters.
+On Telegram it's laid out for a phone (bold status, a progress bar, open
+issues set apart, long comments folded until tapped):
 
 ```
-EMGS visa status changed: Bob (…4321)
+🔔 Status changed
+Bob · …4321 🇮🇳
 
-Status: Pending additional document from institution (20%)
+What changed
+• Status: Document checking in progress (10%) → Pending additional document from institution (20%)
+• New issue: Marriage Certificate (Open)
+
+⚠️ Pending additional document from institution
+▰▰▱▱▱▱▱▱▱▱  20%
+
 Additional document(s) are required to process your application.
-Issue: Marriage Certificate: Open (updated 15/12/2026)
-1) We have received the copy of the translated marriage certificate. ...
-Latest update: 11/12/2026: Pending additional document from institution
 
-Before:
-Status: Document checking in progress (10%)
+📌 Marriage Certificate: Open
+Updated 15/12/2026
+┃ 1) We have received the copy of the translated marriage certificate. ...
+
+🗓 Last updated 11/12/2026
 ```
+
+ntfy and the logs get the same facts as plain lines.
 
 The applicant's name, the passport and application numbers, and the page's
 fixed help text are left out, so they're never sent or saved. A change in any
-of the lines above (status, percentage, issues, latest update) sends an alert.
+of the lines above (status, percentage, issues, latest update) sends an alert,
+and the alert opens with what changed. When the status stays the same it's
+titled **Update** instead of **Status changed**: EMGS sometimes only moves an
+issue's "updated" date, and the alert then says the comment is the same.
 A page that isn't a result, such as a maintenance page, counts as a failed
 check, never as a change.
 
 To see what it reads, run `--show`. `--show --raw` prints the whole page text
-(passport masked, names included), for checking the summary.
+(passport masked, names included), for checking the summary, and
+`--show --history` prints every progress update and issue comment.
 
 It's a small Python script (standard library only) packaged as a Docker
 container, so it runs anywhere: a VPS, a home server or NAS, a Raspberry Pi,
@@ -125,7 +140,7 @@ Bot:  EMGS visa status for passport …4567 (IN):
 
       Status: Pending Submission of Dependant Passport (45%)
       ...
-      [🔄 Check again]
+      [🔄 Check again] [📜 History]
 ```
 
 **`/status`, in one line**, for people who know what to send:
@@ -138,6 +153,13 @@ Bot:  EMGS visa status for passport …4567 (IN):
 Every result has a **🔄 Check again** button: tapping it looks the status up
 again and updates the same message, with the time it was checked.
 
+Next to it, **📜 History** replies with everything EMGS shows for the
+application, newest first: each row of the progress table (date, status and
+remark) and every entry of each open issue, with its comment. It's looked up
+fresh from the site, so it counts toward the 30-second wait like any lookup.
+A history too long for one Telegram message continues in the next (up to 3);
+beyond that, the oldest entries are counted and it links to the EMGS site.
+
 - **In a private chat** with the bot, the `/status` can be left out:
   `A1234567 IN` is enough. `/start` or `/help` shows how to use it, and
   `/cancel` stops a `/track` in progress (one left for 10 minutes is dropped).
@@ -149,7 +171,7 @@ again and updates the same message, with the time it was checked.
 - The country can be the two-letter code or the name as EMGS spells it
   (`India`, `Nigeria`; the start of a name works if it matches only one).
 - Lookups aren't saved or logged and don't change what the watcher tracks
-  (the Check again button carries the passport in the message's button data,
+  (the Check again and History buttons carry the passport in the message's button data,
   which only the bot can read). To
   go easy on the EMGS site, a chat can look up once every 30 seconds, and the
   bot and the watcher never query the site at the same time.
@@ -269,6 +291,7 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    ```
    python3 /app/emgs_status_watch.py --test-notify   # a test message per topic
    python3 /app/emgs_status_watch.py --show          # current status summaries
+   python3 /app/emgs_status_watch.py --show --history  # every update and comment
    ```
 
 **Later**
