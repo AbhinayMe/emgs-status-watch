@@ -109,30 +109,48 @@ people. Please don't go below the 10-minute minimum: it's a public government si
 
 ### Status lookup bot (optional)
 
-Set `EMGS_BOT=true` and the bot also answers people who message it. They send a
-passport number and a country, and it replies with that application's current
-status, in the same short form as the alerts:
+Set `EMGS_BOT=true` and the bot also answers people who message it, in two ways.
+
+**`/track`, step by step.** The bot asks for the passport number, then shows
+buttons for the common countries (India, Nigeria, Bangladesh, Pakistan,
+Indonesia, China) and **Other** to type any country:
+
+```
+You:  /track
+Bot:  What's the passport number?
+You:  A1234567
+Bot:  Which country issued it?  [🇮🇳 India] [🇳🇬 Nigeria] … [Other: type it]
+You:  (taps 🇮🇳 India)
+Bot:  EMGS visa status for passport …4567 (IN):
+
+      Status: Pending Submission of Dependant Passport (45%)
+      ...
+      [🔄 Check again]
+```
+
+**`/status`, in one line**, for people who know what to send:
 
 ```
 /status A1234567 IN
 /status A1234567 India
 ```
 
-```
-EMGS visa status for passport …4567 (IN):
-
-Status: Pending Submission of Dependant Passport (45%)
-...
-```
+Every result has a **🔄 Check again** button: tapping it looks the status up
+again and updates the same message, with the time it was checked.
 
 - **In a private chat** with the bot, the `/status` can be left out:
-  `A1234567 IN` is enough. `/start` or `/help` shows how to use it.
-- **In a group**, it answers only `/status` commands (`/status@YourBotName …`),
-  in the same topic, so ordinary chat is ignored. Everyone in the group sees
-  the passport number that was typed, so a private chat is better for that.
+  `A1234567 IN` is enough. `/start` or `/help` shows how to use it, and
+  `/cancel` stops a `/track` in progress (one left for 10 minutes is dropped).
+- **In a group**, it answers only its commands (`/track@YourBotName`,
+  `/status@YourBotName …`) and replies to its own questions, in the same topic,
+  so ordinary chat is ignored. Each person's `/track` is kept separate, and
+  only the person who started it can answer it. Everyone in the group sees the
+  passport number that was typed, so a private chat is better for that.
 - The country can be the two-letter code or the name as EMGS spells it
   (`India`, `Nigeria`; the start of a name works if it matches only one).
-- Lookups aren't saved or logged and don't change what the watcher tracks. To
+- Lookups aren't saved or logged and don't change what the watcher tracks
+  (the Check again button carries the passport in the message's button data,
+  which only the bot can read). To
   go easy on the EMGS site, a chat can look up once every 30 seconds, and the
   bot and the watcher never query the site at the same time.
 - By default **anyone** who finds the bot can use it. To keep it to yourself
@@ -245,8 +263,8 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    ...
    ```
    Each application's current status is also posted to your Telegram topic.
-8. If you turned the bot on, send it `/status` with a passport and country in
-   a private chat; the log shows `Bot: answering status lookups …` at startup.
+8. If you turned the bot on, send it `/track` in a private chat and answer its
+   questions; the log shows `Bot: answering status lookups …` at startup.
 9. Optional: open **Terminal**, pick the `emgs-watch` container, and run
    ```
    python3 /app/emgs_status_watch.py --test-notify   # a test message per topic
