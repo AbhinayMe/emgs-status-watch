@@ -624,25 +624,36 @@ def app_heading(app, icon=""):
 
 def history_html(p, heading, limit=3900):
     """history_parts() as Telegram HTML, in the same style as render_html(): issue
-    entries with their comments quoted, then the progress table. Entries past the
-    limit (Telegram allows 4,096 characters) are left out, oldest first."""
+    entries with their comments quoted, then the progress table. Telegram allows
+    4,096 characters and a cut message can't be read, so entries past the limit are
+    left out whole, oldest of each list first, and counted."""
     status = re.sub(r"^Status: ", "", p["status"])
-    out = [heading, "", f"<b>{escape(status)}</b>"]
+    text = "\n".join([heading, "", f"<b>{escape(status)}</b>"])
+    sections = []
     for name, entries in p["issues"]:
-        out += ["", f"📌 <b>{escape(name)}</b>"]
+        rows = []
         for date, state, comment in entries:
-            out.append(f"• {escape(date)}: {escape(state)}")
+            row = f"• {escape(date)}: {escape(state)}"
             if comment:
                 fold = " expandable" if len(comment) > 220 else ""
-                out.append(f"<blockquote{fold}>{escape(numbered_lines(comment))}</blockquote>")
-    out += ["", "🗓 <b>Progress history</b>" if p["progress"] else "🗓 No progress history is shown yet."]
-    rows = [f"• {escape(d)}: {escape(st)}" + (f"\n   <i>{escape(r)}</i>" if r else "")
-            for d, st, r in p["progress"]]
-    text = "\n".join(out)
-    for n, row in enumerate(rows):
-        if len(text) + len(row) > limit:
-            return text + f"\n<i>…and {len(rows) - n} older update(s), too long for one message.</i>"
-        text += "\n" + row
+                row += f"\n<blockquote{fold}>{escape(numbered_lines(comment))}</blockquote>"
+            rows.append(row)
+        sections.append((f"\n📌 <b>{escape(name)}</b>", rows, "older entry(ies) of this issue"))
+    sections.append(("\n🗓 <b>Progress history</b>" if p["progress"] else
+                     "\n🗓 No progress history is shown yet.",
+                     [f"• {escape(d)}: {escape(st)}" + (f"\n   <i>{escape(r)}</i>" if r else "")
+                      for d, st, r in p["progress"]], "older progress update(s)"))
+    note = "\n<i>…and {} {}, too long for one message.</i>"
+    for title, rows, what in sections:
+        if len(text) + len(title) + 80 > limit:
+            text += note.format(len(rows), what.replace("older ", "")) if rows else ""
+            continue
+        text += "\n" + title
+        for n, row in enumerate(rows):
+            if len(text) + len(row) + 80 > limit:
+                text += note.format(len(rows) - n, what)
+                break
+            text += "\n" + row
     return text
 
 
@@ -745,6 +756,26 @@ def send_telegram(text, topic="", html=False, fallback=None):
         params.pop("parse_mode")
         params["text"] = fallback[:4000]
         telegram_call("sendMessage", params)
+
+
+def plain_text(html_text):
+    """Telegram HTML back to plain text: tags dropped, entities read."""
+    return htmllib.unescape(re.sub(r"<[^>]+>", "", html_text))
+
+
+def telegram_call_html(method, params):
+    """telegram_call() for a message that may be Telegram HTML. If Telegram can't
+    read the HTML, the same words are sent as plain text, so a reply never goes
+    missing."""
+    try:
+        return telegram_call(method, params)
+    except RuntimeError as e:
+        if params.get("parse_mode") != "HTML" or "parse" not in str(e).lower():
+            raise
+        print(f"(Telegram couldn't read the formatted message, sent it plain: {e})", file=sys.stderr)
+        plain = dict(params, text=plain_text(params["text"]))
+        plain.pop("parse_mode")
+        return telegram_call(method, plain)
 
 
 def send_ntfy(title, message):
@@ -1032,7 +1063,7 @@ class Bot:
             params["message_thread_id"] = topic
         if markup:
             params["reply_markup"] = markup
-        return telegram_call("sendMessage", params)
+        return telegram_call_html("sendMessage", params)
 
     def reply(self, msg, text, markup=None, html=False):
         topic = msg.get("message_thread_id") if msg.get("is_topic_message") else None
@@ -1233,7 +1264,7 @@ class Bot:
         if markup:
             params["reply_markup"] = markup
         try:
-            telegram_call("editMessageText", params)
+            telegram_call_html("editMessageText", params)
         except RuntimeError as e:
             if "not modified" not in str(e):
                 raise
