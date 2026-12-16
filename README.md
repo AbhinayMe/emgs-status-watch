@@ -5,8 +5,9 @@ often as you choose (every hour by default), and sends a Telegram message (or an
 ntfy push) **only when a status changes**. If checks keep failing for 6 hours,
 it sends one warning, so it can't stop working without you knowing.
 
-Alerts name each passport by its label and last 4 characters, e.g.
-`Bob (…4321)`, never the full number.
+Alerts name each passport by its label and the end of its number, e.g.
+`Bob (…4321)`, never the full number. If the result page repeats the passport
+number, it's masked the same way before anything is shown, sent or saved.
 
 It's a small Python script (standard library only) packaged as a Docker
 container, so it runs anywhere: a VPS, a home server or NAS, a Raspberry Pi,
@@ -61,9 +62,19 @@ people. Please don't go below the 10-minute minimum: it's a public government si
 
 ## 3. Run it
 
-Pick whichever suits you. In every case, last-seen statuses are kept between
-restarts (passport numbers are never stored), adding a passport later is safe
-(its first check is saved quietly), and times in the logs are Malaysia time.
+Pick whichever suits you. In every case:
+
+- Last-seen statuses are kept between restarts. The state file holds no passport
+  numbers: each passport is identified by a fingerprint made with a random key
+  kept in a separate `.key` file next to it. Someone who gets the state file
+  alone can't match it to a passport, but anyone with both files could, so keep
+  the folder private (the Docker setup keeps both in the `emgs-data` volume).
+- Adding a passport later is safe: its first check is saved quietly.
+- If the state file is ever damaged, it's set aside and the watcher starts
+  fresh, without false alerts.
+- A settings mistake (e.g. a wrong nationality code) sends one notice and then
+  pauses checks until you fix it, rather than crashing and restarting.
+- Times in the logs are Malaysia time.
 
 ### Docker Compose (any server or computer with Docker)
 
@@ -86,9 +97,8 @@ docker run -d --name emgs-watch --restart unless-stopped \
   --env-file .env -v emgs-data:/data emgs-watch
 ```
 
-With `--env-file`, write values in `.env` **without** quotes
-(`EMGS_APPLICATIONS=Alice=A1234567:IN, Bob=B7654321:IN#42`):
-plain `docker run` keeps quotes as part of the value, unlike Docker Compose.
+The same `.env` file works here: plain `docker run` passes quotes along as part
+of the value, and the watcher removes them.
 
 ### Coolify
 
@@ -110,15 +120,18 @@ environment variables, and keep `/data` on a persistent volume.
 ### Without Docker (Python 3.9+)
 
 ```bash
-export EMGS_APPLICATIONS='Alice=A1234567:IN'   # plus your Telegram variables
-python3 emgs_status_watch.py --loop             # keep running
+cp .env.example .env                               # then edit it
+python3 emgs_status_watch.py --env-file .env --loop  # keep running
 ```
 
 Or check on a schedule with cron instead of `--loop`, e.g. hourly:
 
 ```
-7 * * * * cd /path/to/emgs-status-watch && set -a && . ./.env && python3 emgs_status_watch.py >> watch.log 2>&1
+7 * * * * cd /path/to/emgs-status-watch && python3 emgs_status_watch.py --env-file .env >> watch.log 2>&1
 ```
+
+`--env-file` reads the file the way Docker Compose does, so quoted values and
+`#topic` IDs work the same everywhere.
 
 ## License
 

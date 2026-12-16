@@ -31,7 +31,8 @@ How often:
 
 Other:
   EMGS_STATE_FILE     Where last-seen statuses are kept
-                      (default: ~/.emgs_status_state.json)
+                      (default: ~/.emgs_status_state.json). A random key for
+                      its passport fingerprints is kept next to it, in .key.
 
 Usage:
   python3 emgs_status_watch.py                 check once (use with cron)
@@ -39,18 +40,20 @@ Usage:
   python3 emgs_status_watch.py --show          print each current status
   python3 emgs_status_watch.py --telegram-ids  list chats and topics your bot has seen
   python3 emgs_status_watch.py --test-notify   send a test alert to every channel
+  Add --env-file .env to any of these to read settings from a .env file.
 
 Each check submits the public "Track My Application" form, which includes
 ticking the box that agrees to the tracker's terms and privacy policy.
 An application's first check saves its status without alerting. After that,
 an alert goes out only when its status text changes. Alerts name each
-application by its label and the last 4 characters of the passport number,
-never the full number. Errors, such as the site being down, are never
+application by its label and the end of the passport number (4 characters at
+most), and the passport number is masked wherever the result page repeats it. Errors, such as the site being down, are never
 counted as a change; if checks keep failing, one warning is sent.
 """
 
 import argparse
 import hashlib
+import hmac
 import http.cookiejar
 import json
 import os
@@ -83,6 +86,40 @@ class ConfigError(Exception):
     """A settings mistake that retrying won't fix."""
 
 
+def env(name, default=""):
+    """A setting, trimmed. Surrounding quotes are dropped, so values copied from a
+    quoted .env file work even where they're passed on literally (docker --env-file)."""
+    value = os.environ.get(name, "").strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1].strip()
+    return value or default
+
+
+def load_env_file(path):
+    """Reads KEY=VALUE lines into the environment, like Docker Compose does.
+    Settings already in the environment win."""
+    try:
+        f = open(path, encoding="utf-8")
+    except OSError as e:
+        raise ConfigError(f"Couldn't read {path}: {e.strerror}") from None
+    with f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].lstrip()
+            key, sep, value = line.partition("=")
+            key, value = key.strip(), value.strip()
+            if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                raise ConfigError(f"{path} line {n} isn't KEY=VALUE.")
+            if value[:1] in ("'", '"') and value[0] in value[1:]:
+                value = value[1:value.index(value[0], 1)]
+            else:
+                value = re.split(r"\s+#", value, maxsplit=1)[0].strip()  # "value  # comment"
+            os.environ.setdefault(key, value)
+
+
 # ---------------------------------------------------------------- durations
 
 UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -105,7 +142,7 @@ def describe(seconds):
 
 
 def check_interval():
-    seconds = parse_duration(os.environ.get("EMGS_CHECK_INTERVAL", "").strip() or DEFAULT_INTERVAL,
+    seconds = parse_duration(env("EMGS_CHECK_INTERVAL") or DEFAULT_INTERVAL,
                              "EMGS_CHECK_INTERVAL")
     if seconds < MIN_INTERVAL:
         raise ConfigError(f"EMGS_CHECK_INTERVAL must be at least {describe(MIN_INTERVAL)}, "
@@ -114,7 +151,7 @@ def check_interval():
 
 
 def fail_alert_after():
-    value = os.environ.get("EMGS_FAIL_ALERT_AFTER", "").strip() or DEFAULT_FAIL_ALERT
+    value = env("EMGS_FAIL_ALERT_AFTER") or DEFAULT_FAIL_ALERT
     return parse_duration(value, "EMGS_FAIL_ALERT_AFTER")
 
 
@@ -127,45 +164,63 @@ class Application:
     label: str = ""
     topic: str = ""
 
+    def key(self, secret):
+        """The application's ID in the state file: a keyed fingerprint. Passport
+        numbers are short enough to guess from a plain hash, so the fingerprint
+        uses a random secret kept in a separate file."""
+        msg = f"{self.passport}:{self.nationality}".encode()
+        return hmac.new(secret, msg, hashlib.sha256).hexdigest()[:20]
+
     @property
-    def key(self):
-        """Stable ID for the state file that doesn't reveal the passport number."""
+    def old_key(self):
+        """The plain-hash ID earlier versions used; only read, to carry state over."""
         return hashlib.sha256(f"{self.passport}:{self.nationality}".encode()).hexdigest()[:16]
 
     @property
+    def tail(self):
+        """The end of the passport number shown in alerts: 4 characters at most,
+        and always fewer than half of a short number."""
+        n = min(4, len(self.passport) // 2)
+        return f"…{self.passport[-n:]}"
+
+    @property
     def name(self):
-        tail = f"…{self.passport[-4:]}"
-        return f"{self.label} ({tail})" if self.label else f"{tail} ({self.nationality})"
+        return f"{self.label} ({self.tail})" if self.label else f"{self.tail} ({self.nationality})"
+
+    def redact(self, text):
+        """Masks this passport number wherever the page repeats it."""
+        return re.sub(re.escape(self.passport), self.tail, text, flags=re.I)
 
     @property
     def telegram_topic(self):
-        return self.topic or os.environ.get("TELEGRAM_TOPIC_ID", "").strip()
+        return self.topic or env("TELEGRAM_TOPIC_ID")
 
 
-ENTRY = re.compile(r"^(?:(?P<label>[^=:#]+?)\s*=\s*)?(?P<pp>[A-Za-z0-9]{1,16})\s*:\s*"
+ENTRY = re.compile(r"^(?:(?P<label>[^=:#]+?)\s*=\s*)?(?P<pp>[A-Za-z0-9]{5,16})\s*:\s*"
                    r"(?P<nat>[A-Za-z]{2})\s*(?:#\s*(?P<topic>\d+))?$")
 
 
 def load_applications():
-    raw = os.environ.get("EMGS_APPLICATIONS", "").strip()
+    raw = env("EMGS_APPLICATIONS")
     if not raw:
-        pp = os.environ.get("EMGS_PASSPORT", "").strip()
-        nat = os.environ.get("EMGS_NATIONALITY", "").strip()
+        pp = env("EMGS_PASSPORT")
+        nat = env("EMGS_NATIONALITY")
         if not (pp and nat):
             raise ConfigError("Set EMGS_APPLICATIONS (or EMGS_PASSPORT and EMGS_NATIONALITY) first; "
                               "see the top of this file.")
         raw = f"{pp}:{nat}"
-    apps, seen = [], set()
+    apps, seen = [], set()  # seen: passport+nationality pairs, to drop repeats
     for n, entry in enumerate((e.strip() for e in re.split(r"[,;\n]", raw)), 1):
         if not entry:
             continue
         m = ENTRY.match(entry)
         if not m:
             # Don't echo the entry: it holds a passport number.
-            raise ConfigError(f"Application #{n} isn't in the form [label=]PASSPORT:NATIONALITY[#topic].")
+            raise ConfigError(f"Application #{n} isn't in the form [label=]PASSPORT:NATIONALITY[#topic] "
+                              "(passport: 5 to 16 letters and digits).")
         app = Application(m["pp"].upper(), m["nat"].upper(), (m["label"] or "").strip(), m["topic"] or "")
-        if app.key not in seen:
-            seen.add(app.key)
+        if (app.passport, app.nationality) not in seen:
+            seen.add((app.passport, app.nationality))
             apps.append(app)
     if not apps:
         raise ConfigError("EMGS_APPLICATIONS has no applications in it.")
@@ -182,41 +237,66 @@ class ResultText(HTMLParser):
             "link", "meta", "source", "track", "wbr"}
     BLOCK = {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "br", "td", "th", "dt", "dd"}
 
+    # HTML lets many end tags be left out (</p>, </li>, </option>...), so only
+    # tags that always get closed are counted: <div> for the main column, and
+    # the skipped element's own tag while inside it.
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.depth = 0        # >0 while inside div.col-main
-        self.skip = 0         # >0 while inside a skipped element
+        self.divs = 0         # open <div>s inside div.col-main, itself included
+        self.skip_tag = None  # the skipped element we're inside, if any
+        self.skip_n = 0       # how deep in skip_tag (it's 1 unless nested)
         self.found = False
+        self.done = False     # col-main has closed; ignore the rest of the page
         self.parts = []
 
     def handle_starttag(self, tag, attrs):
-        if self.depth == 0:
+        if self.done:
+            return
+        if not self.divs:
             classes = (dict(attrs).get("class") or "").split()
             if tag == "div" and "col-main" in classes:
-                self.depth = 1
+                self.divs = 1
                 self.found = True
             return
-        if tag in self.VOID:
-            if tag == "br":
-                self.parts.append("\n")
+        if tag == "div":
+            self.divs += 1
+        if self.skip_tag:
+            if tag == self.skip_tag:
+                self.skip_n += 1
             return
-        self.depth += 1
-        if self.skip or tag in self.SKIP:
-            self.skip += 1
+        if tag in self.SKIP:
+            self.skip_tag, self.skip_n = tag, 1
         elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_startendtag(self, tag, attrs):
+        # <div/> isn't a real empty element in HTML, so treat it as an opening tag;
+        # <br/> and the like just break the line.
+        if tag == "div":
+            self.handle_starttag(tag, attrs)
+        elif self.divs and not self.skip_tag and tag in self.BLOCK:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
-        if self.depth == 0 or tag in self.VOID:
+        if not self.divs or self.done:
             return
-        self.depth -= 1
-        if self.skip:
-            self.skip -= 1
-        elif tag in self.BLOCK:
+        if tag == "div":
+            self.divs -= 1
+            if not self.divs:
+                self.done = True
+                return
+        if self.skip_tag:
+            if tag == self.skip_tag:
+                self.skip_n -= 1
+                if not self.skip_n:
+                    self.skip_tag = None
+            return
+        if tag in self.BLOCK:
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if self.depth and not self.skip:
+        if self.divs and not self.skip_tag and not self.done:
             self.parts.append(data)
 
     def text(self):
@@ -271,7 +351,7 @@ def check_status(app):
     })
     parser = ResultText()
     parser.feed(result)
-    text = parser.text()
+    text = app.redact(parser.text())
     if not parser.found or not text:
         raise RuntimeError("The result page had no readable status; the page layout may have changed.")
     return text
@@ -280,16 +360,27 @@ def check_status(app):
 # ---------------------------------------------------------------- alerts
 
 def telegram_enabled():
-    return bool(os.environ.get("TELEGRAM_BOT_TOKEN", "").strip())
+    return bool(env("TELEGRAM_BOT_TOKEN"))
 
 
 def ntfy_enabled():
-    return bool(os.environ.get("NTFY_TOPIC", "").strip())
+    return bool(env("NTFY_TOPIC"))
+
+
+def check_alert_settings():
+    """Catches alert-setting mistakes at startup, not when the first alert fails."""
+    topic = env("TELEGRAM_TOPIC_ID")
+    if topic and not topic.isdigit():
+        raise ConfigError(f"TELEGRAM_TOPIC_ID must be a number (the topic's ID, not its name); "
+                          f"got {topic!r}. Run with --telegram-ids to find it.")
+    if telegram_enabled() and not env("TELEGRAM_CHAT_ID"):
+        raise ConfigError("TELEGRAM_BOT_TOKEN is set but TELEGRAM_CHAT_ID isn't. "
+                          "Run with --telegram-ids to find it.")
 
 
 def telegram_call(method, params):
     """Calls the Bot API. Errors never include the URL, which holds the token."""
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    token = env("TELEGRAM_BOT_TOKEN")
     if not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN isn't set")
     req = urllib.request.Request(
@@ -311,7 +402,7 @@ def telegram_call(method, params):
 
 
 def send_telegram(text, topic=""):
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    chat_id = env("TELEGRAM_CHAT_ID")
     if not chat_id:
         raise RuntimeError("TELEGRAM_CHAT_ID isn't set (run with --telegram-ids)")
     params = {"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True}
@@ -321,14 +412,15 @@ def send_telegram(text, topic=""):
 
 
 def send_ntfy(title, message):
-    topic = os.environ.get("NTFY_TOPIC", "").strip()
-    server = os.environ.get("NTFY_SERVER", "https://ntfy.sh").strip().rstrip("/")
-    headers = {"Title": title.encode("ascii", "replace").decode()}  # headers must be ASCII
-    token = os.environ.get("NTFY_TOKEN", "").strip()
+    topic = env("NTFY_TOPIC")
+    server = env("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
+    headers = {}
+    token = env("NTFY_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(
-        f"{server}/{urllib.parse.quote(topic)}", data=message.encode(), headers=headers)
+    # The title goes in the URL: HTTP headers can't carry the "…" in names.
+    url = f"{server}/{urllib.parse.quote(topic)}?{urllib.parse.urlencode({'title': title})}"
+    req = urllib.request.Request(url, data=message.encode(), headers=headers)
     urllib.request.urlopen(req, timeout=30).close()
 
 
@@ -390,9 +482,46 @@ def load_state(path):
             state = json.load(f)
     except FileNotFoundError:
         return {"apps": {}}
+    except ValueError as e:  # empty, cut short or not JSON
+        return set_aside(path, f"it isn't valid JSON ({e})")
+    if not isinstance(state, dict) or not isinstance(state.get("apps", {}), dict):
+        return set_aside(path, "it isn't in the expected format")
     if "apps" not in state:  # file from the single-passport version
         state = {"apps": {}, "legacy": state}
     return state
+
+
+def set_aside(path, reason):
+    """Keeps a damaged state file for inspection and starts fresh. Each
+    application's next check is then saved quietly as its new starting point."""
+    broken = f"{path}.broken-{datetime.now():%Y%m%d-%H%M%S}"
+    os.replace(path, broken)
+    print(f"The state file couldn't be read because {reason}. Moved it to {broken} "
+          "and started fresh; current statuses will be saved without alerts.",
+          file=sys.stderr, flush=True)
+    return {"apps": {}}
+
+
+def load_secret(state_file):
+    """The random key for state-file fingerprints, created on first use. It sits in
+    its own file, so a copy of the state file alone can't be matched to passports."""
+    path = state_file + ".key"
+    try:
+        with open(path, encoding="ascii") as f:
+            secret = bytes.fromhex(f.read().strip())
+        if len(secret) >= 16:
+            return secret
+    except FileNotFoundError:
+        pass
+    except ValueError:
+        print(f"{path} was unreadable; making a new one.", file=sys.stderr, flush=True)
+    secret = os.urandom(32)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(secret.hex() + "\n")
+    os.replace(tmp, path)
+    return secret
 
 
 def save_state(path, state):
@@ -409,10 +538,15 @@ def save_state(path, state):
 def run_round(apps, state_file):
     """Checks every application once. Returns True if every check worked."""
     state = load_state(state_file)
+    secret = load_secret(state_file)
+    keys = {app: app.key(secret) for app in apps}
     legacy = state.get("legacy")
-    if legacy and len(apps) == 1 and apps[0].key not in state["apps"]:
-        state["apps"][apps[0].key] = {"status": legacy.get("status"),
-                                      "failures": legacy.get("failures", 0)}
+    if legacy and len(apps) == 1 and keys[apps[0]] not in state["apps"]:
+        state["apps"][keys[apps[0]]] = {"status": legacy.get("status"),
+                                        "failures": legacy.get("failures", 0)}
+    for app in apps:  # carry over entries saved under the old plain-hash IDs
+        if app.old_key in state["apps"] and keys[app] not in state["apps"]:
+            state["apps"][keys[app]] = state["apps"].pop(app.old_key)
     limit = fail_alert_after()
     newly_failing, all_ok = [], True
 
@@ -420,7 +554,7 @@ def run_round(apps, state_file):
         if i:
             time.sleep(PAUSE)
         now = datetime.now()
-        entry = state["apps"].setdefault(app.key, {"status": None, "failures": 0})
+        entry = state["apps"].setdefault(keys[app], {"status": None, "failures": 0})
         entry["label"] = app.label  # makes the state file readable; never the passport
         try:
             text = check_status(app)
@@ -440,6 +574,8 @@ def run_round(apps, state_file):
             continue
 
         previous = entry.get("status")
+        if previous is not None:
+            previous = app.redact(previous)  # older versions saved it unmasked
         entry.pop("failing_since", None)
         entry.pop("fail_alerted", None)
         entry.update(status=text, failures=0, checked_at=now.isoformat(timespec="seconds"))
@@ -460,7 +596,7 @@ def run_round(apps, state_file):
         notify("EMGS watcher: checks are failing",
                f"Checks have kept failing for {describe(limit)} or more:\n{lines}\n\n"
                "You'll get no more warnings until they work again.",
-               os.environ.get("TELEGRAM_TOPIC_ID", "").strip())
+               env("TELEGRAM_TOPIC_ID"))
     return all_ok
 
 
@@ -475,7 +611,17 @@ def main():
                     help="list the chat and topic IDs your Telegram bot has seen, and exit")
     ap.add_argument("--test-notify", action="store_true",
                     help="send a test alert to every configured channel, and exit")
+    ap.add_argument("--env-file", metavar="PATH",
+                    help="read settings from a .env file (quoted or not); "
+                         "settings already in the environment win")
     args = ap.parse_args()
+
+    if args.env_file:
+        try:
+            load_env_file(args.env_file)
+        except ConfigError as e:
+            print(e, file=sys.stderr)
+            return 2
 
     if args.list_nationalities:
         page, _ = get_form_page(http_opener())
@@ -489,7 +635,8 @@ def main():
 
     try:
         apps = load_applications()
-        state_file = os.path.expanduser(os.environ.get("EMGS_STATE_FILE", "~/.emgs_status_state.json"))
+        check_alert_settings()
+        state_file = os.path.expanduser(env("EMGS_STATE_FILE", "~/.emgs_status_state.json"))
 
         if args.test_notify:
             if not (telegram_enabled() or ntfy_enabled()):
@@ -523,14 +670,36 @@ def main():
 
         if not args.loop:
             return 0 if run_round(apps, state_file) else 1
-        while True:
-            started = time.monotonic()
-            run_round(apps, state_file)
-            # Keep a steady rhythm: the time spent checking counts toward the wait.
-            time.sleep(max(60, interval - (time.monotonic() - started)))
     except ConfigError as e:
         print(e, file=sys.stderr)
         return 2
+    return watch_forever(apps, state_file, interval)
+
+
+def watch_forever(apps, state_file, interval):
+    """The --loop mode. It never exits on its own: if it did, Docker would restart it
+    and each restart would check the site again, however short the interval."""
+    warned = False  # told the user about an unexpected error since the last good round
+    while True:
+        started = time.monotonic()
+        try:
+            run_round(apps, state_file)
+            warned = False
+        except ConfigError as e:
+            # Retrying won't help, so say so once and wait to be fixed and restarted.
+            notify("EMGS watcher: settings problem", f"{e}\n\nNo more checks until it's fixed.")
+            while True:
+                time.sleep(3600)
+        except Exception as e:  # e.g. the state folder isn't writable
+            print(f"[{datetime.now():%Y-%m-%d %H:%M}] this round stopped early: "
+                  f"{type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            if not warned:  # the usual failure warning needs a working state file
+                warned = True
+                notify("EMGS watcher: checks are stopping early",
+                       f"{type(e).__name__}: {e}\n\nIt will keep retrying at each check. "
+                       "You'll get no more of these until a round works again.")
+        # Keep a steady rhythm: the time spent checking counts toward the wait.
+        time.sleep(max(60, interval - (time.monotonic() - started)))
 
 
 def stop(signum, frame):
@@ -547,3 +716,6 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(130)
+    except (RuntimeError, OSError) as e:  # network, Telegram or file errors in one-off commands
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
