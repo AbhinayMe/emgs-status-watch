@@ -23,6 +23,10 @@ issues set apart, long comments folded until tapped):
 🔔 Status changed
 Bob · …4321 🇮🇳
 
+What changed
+• Status: Document checking in progress (10%) → Pending additional document from institution (20%)
+• New issue: Marriage Certificate (Open)
+
 ⚠️ Pending additional document from institution
 ▰▰▱▱▱▱▱▱▱▱  20%
 
@@ -33,15 +37,16 @@ Updated 15/12/2026
 ┃ 1) We have received the copy of the translated marriage certificate. ...
 
 🗓 Last updated 11/12/2026
-
-Before: Document checking in progress (10%)
 ```
 
 ntfy and the logs get the same facts as plain lines.
 
 The applicant's name, the passport and application numbers, and the page's
 fixed help text are left out, so they're never sent or saved. A change in any
-of the lines above (status, percentage, issues, latest update) sends an alert.
+of the lines above (status, percentage, issues, latest update) sends an alert,
+and the alert opens with what changed. When the status stays the same it's
+titled **Update** instead of **Status changed**: EMGS sometimes only moves an
+issue's "updated" date, and the alert then says the comment is the same.
 A page that isn't a result, such as a maintenance page, counts as a failed
 check, never as a change.
 

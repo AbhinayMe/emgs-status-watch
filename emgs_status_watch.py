@@ -572,6 +572,50 @@ def render_html(summary, heading, footer=""):
     return "\n".join(out)
 
 
+def what_changed(before, after):
+    """What differs between two summaries, as (status changed?, lines in plain
+    text, the same lines in Telegram HTML), so an alert can say why it was sent:
+    e.g. only an issue's date moved, with the same comment."""
+    plain, html = [], []
+
+    def add(text, markup=None):
+        plain.append(text)
+        html.append(markup if markup is not None else escape(text))
+
+    if NO_RECORD in (before, after):
+        add("EMGS now has no record for this passport." if after == NO_RECORD
+            else "EMGS now has a record for this passport.")
+        return True, plain, html
+    b, a = parse_summary(before), parse_summary(after)
+    show = lambda p: p["status"] + (f" ({p['percent']}%)" if p["percent"] else "")
+    status_changed = (b["status"], b["percent"]) != (a["status"], a["percent"])
+    if status_changed:
+        add(f"Status: {show(b)} → {show(a)}",
+            f"Status: <s>{escape(show(b))}</s> → <b>{escape(show(a))}</b>")
+    elif b["explanation"] != a["explanation"]:
+        add("EMGS's explanation of the status changed.")
+    old = {i["name"]: i for i in b["issues"]}
+    new = {i["name"]: i for i in a["issues"]}
+    for name, i in new.items():
+        was = old.get(name)
+        if not was:
+            add(f"New issue: {name} ({i['state']})")
+            continue
+        if was["state"] != i["state"]:
+            add(f"{name}: {was['state']} → {i['state']}")
+        if was["comment"] != i["comment"]:
+            add(f"{name}: new comment (updated {i['date']})")
+        elif was["date"] != i["date"]:
+            add(f"{name}: updated {was['date']} → {i['date']}, with the same comment")
+    for name in old.keys() - new.keys():
+        add(f"Issue no longer listed: {name}")
+    if b["latest"] != a["latest"] and a["latest"]:
+        add(f"New progress update, {a['latest'][0]}: {a['latest'][1]}")
+    if not plain:  # something else in the summary moved
+        add("Some details on the EMGS page changed.")
+    return status_changed, plain, html
+
+
 def app_heading(app, icon=""):
     who = escape(app.label) if app.label else "Passport"
     lead = f"{icon} " if icon else ""
@@ -1324,12 +1368,14 @@ def run_round(apps, state_file, announce=None, every=None):
                   flush=True)
         elif changed:
             entry["changed_at"] = now.isoformat(timespec="seconds")
-            before = previous.splitlines()[0]
-            was = re.sub(r"^Status: ", "", before)
-            notify(f"EMGS visa status changed: {app.name}",
-                   f"{text}\n\nBefore:\n{before}", app.telegram_topic,
-                   html=render_html(text, "🔔 <b>Status changed</b>\n" + app_heading(app),
-                                    f"Before: <s>{escape(was)}</s>"))
+            # Say what moved: often it's only an issue's date, with the status the same.
+            moved, lines, marked = what_changed(previous, text)
+            kind = "Status changed" if moved else "Update"
+            notify(f"EMGS visa {'status changed' if moved else 'update'}: {app.name}",
+                   f"What changed:\n" + "\n".join(f"• {l}" for l in lines) + f"\n\nNow:\n{text}",
+                   app.telegram_topic,
+                   html=render_html(text, f"🔔 <b>{kind}</b>\n" + app_heading(app) + "\n\n"
+                                    + "<b>What changed</b>\n" + "\n".join(f"• {l}" for l in marked)))
         elif not migrated:
             print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: no change", flush=True)
         if not changed and startup_message_enabled() and (app in announce or previous is None):
