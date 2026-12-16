@@ -1,9 +1,15 @@
 # EMGS visa status watcher
 
 Checks one or more applications on the EMGS "Track My Application" page as
-often as you choose (every hour by default), and sends a Telegram message (or an
-ntfy push) **only when a status changes**. If checks keep failing for 6 hours,
-it sends one warning, so it can't stop working without you knowing.
+often as you choose (every hour by default) and keeps you posted on Telegram
+(or ntfy):
+
+- **When it starts** (first deploy, redeploy, server restart), it posts each
+  application's **current status**, so you know where things stand and that
+  it's running.
+- **After that, it posts only when something changes.**
+- If checks keep failing for 6 hours, it sends one warning, so it can't stop
+  working without you knowing.
 
 Alerts name each passport by its label and the end of its number, e.g.
 `Bob (…4321)`, never the full number. Each alert holds only what matters:
@@ -47,6 +53,7 @@ All settings are environment variables (see `.env.example`):
 | `NTFY_TOPIC` / `NTFY_SERVER` / `NTFY_TOKEN` | | optional, instead of or as well as Telegram |
 | `EMGS_CHECK_INTERVAL` | `30m` | how often to check: `15m`, `30m`, `1h`, `6h`, `1d`… Default `1h`, minimum `10m` |
 | `EMGS_FAIL_ALERT_AFTER` | `6h` | warn once if checks keep failing this long; `0` = never |
+| `EMGS_STARTUP_MESSAGE` | `on` | post current statuses when the watcher starts; `off` for change alerts only |
 
 In each application entry:
 - **label** (optional): a name for the alerts.
@@ -62,10 +69,23 @@ people. Please don't go below the 10-minute minimum: it's a public government si
 1. In Telegram, message **@BotFather**, send `/newbot`, and copy the token.
 2. Choose where alerts go:
    - **Just you:** open a chat with your bot and send `/start`.
-   - **A group with a topic per person:** create a group, turn on **Topics** in
-     the group settings, add your bot, and create a topic for each person (e.g.
-     "Alice visa", "Bob visa"). Send `/start` in each topic.
-3. Find the IDs, with Python:
+   - **A group with topics:** create a group, turn on **Topics** in the group
+     settings, add your bot and make it an **admin**, and create a topic for the
+     alerts (one shared topic, or one per person). Send a message in each topic,
+     e.g. `/start@YourBotName`.
+3. Find the IDs. The easiest way is your browser: open this link, with your
+   token right after `bot` and no spaces:
+   ```
+   https://api.telegram.org/bot123456789:AAF.../getUpdates
+   ```
+   - `"chat":{"id":-100…}` is the **TELEGRAM_CHAT_ID** (keep the minus sign).
+   - `"message_thread_id": 702` on a message with `"is_topic_message": true`
+     is that **topic's ID**. The topic's name is under `"forum_topic_created"`.
+   - `"ok":false … "Not Found"` means the token or link is mistyped, usually a
+     missing `bot` before the token. `"result":[]` means the bot hasn't seen a
+     message yet: send one and reload.
+
+   Or, with Python:
    ```bash
    TELEGRAM_BOT_TOKEN=123456:ABC... python3 emgs_status_watch.py --telegram-ids
    ```
@@ -78,8 +98,9 @@ people. Please don't go below the 10-minute minimum: it's a public government si
    TELEGRAM_CHAT_ID      topic ID            chat
    -1001234567890        42                  supergroup: Visa Watch / topic: Bob visa
    ```
-   Use the chat ID for `TELEGRAM_CHAT_ID`, and add each topic ID to its passport
-   as `#42`. A topic's ID is also the last number in a link to any message in it.
+   Use the chat ID for `TELEGRAM_CHAT_ID`. For one shared topic, put its ID in
+   `TELEGRAM_TOPIC_ID`; for a topic per person, add each ID to its passport as
+   `#42`. A topic's ID is also the last number in a link to any message in it.
 
 ## 3. Run it
 
@@ -90,7 +111,8 @@ Pick whichever suits you. In every case:
   kept in a separate `.key` file next to it. Someone who gets the state file
   alone can't match it to a passport, but anyone with both files could, so keep
   the folder private (the Docker setup keeps both in the `emgs-data` volume).
-- Adding a passport later is safe: its first check is saved quietly.
+- Adding a passport later is safe: its current status is posted on its first
+  check, and from then on it's watched like the others.
 - If the state file is ever damaged, it's set aside and the watcher starts
   fresh, without false alerts.
 - A settings mistake (e.g. a wrong nationality code) sends one notice and then
@@ -123,16 +145,88 @@ of the value, and the watcher removes them.
 
 ### Coolify
 
-1. In Coolify: **+ New Resource → Public Repository** and paste the repo URL
-   (or your fork's; for a private repo, use **Private Repository (GitHub App)**).
-2. Set **Build Pack** to **Docker Compose**. No domain or port is needed: this
+These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
+([step 2](#2-telegram-bot-setup)) so you have the token, chat ID and topic ID.
+
+**Create the resource**
+
+1. **Projects** → open or create a project (e.g. "EMGS Project") and its
+   environment (e.g. "production") → **+ New** → **Public Repository**.
+2. **Repository URL:** `https://github.com/AbhinayMe/emgs-status-watch`
+   (or your fork's), then **Check Repository**. For a private fork, use
+   **Private Repository (GitHub App)** instead.
+3. Under **Build configuration**, Coolify's **Smart Scan** should find:
+   - **Docker Compose selected**: found `docker-compose.yml` in the base directory.
+   - **.env.example**: 7 variables, imported when you continue.
+
+   Check the fields below it: **Branch** `main`, **Build pack** `Docker Compose`,
+   **Docker Compose File** `docker-compose.yml`, **Base directory** `/`,
+   **Compose file** `/docker-compose.yml`.
+
+**Fill in the variables**
+
+4. Next to **.env.example**, click **Edit**. The **Import environment
+   variables** dialog shows the example values: **replace them all** before
+   importing, without quotes:
+
+   | Variable | What to enter |
+   |---|---|
+   | `EMGS_APPLICATIONS` | your real passports, e.g. `Me=A1234567:IN, Wife=B7654321:IN` (not the Alice/Bob examples; drop the `#42` unless that topic exists) |
+   | `TELEGRAM_BOT_TOKEN` | the token from BotFather; if left empty, nothing is sent |
+   | `TELEGRAM_CHAT_ID` | e.g. `-1001234567890` |
+   | `TELEGRAM_TOPIC_ID` | e.g. `702`, or empty for a private chat |
+   | `NTFY_TOPIC` | leave empty for Telegram only |
+   | `EMGS_CHECK_INTERVAL` | `1h` |
+   | `EMGS_FAIL_ALERT_AFTER` | `6h` |
+
+   Click **Import 7 Variables**, then **Continue**. Leave the domain empty: this
    is a background worker, not a website.
-3. In **Environment Variables**, set the variables from step 1 (no quotes needed).
-4. **Deploy.** The **Logs** tab shows each passport's first status, then one
-   `no change` line per passport at each check.
-5. To check alerts work, open the container's **Terminal** and run
-   `python3 /app/emgs_status_watch.py --test-notify`. It sends one test
-   message to each topic you use.
+
+5. Recommended: in the resource's **Environment Variables**, open
+   `TELEGRAM_BOT_TOKEN` and `EMGS_APPLICATIONS` and untick **Available at
+   Buildtime** (keep **Available at Runtime** on). Otherwise Coolify also passes
+   them to the image build (`Added 7 ARG declarations to Dockerfile` in the
+   deployment log), where they can stay in the image's build details. The
+   watcher only needs them at runtime.
+
+**Deploy and check**
+
+6. Click **Deploy**. The deployment log should end with `New container started.`
+7. Open **Logs** (not the deployment log) and pick the `emgs-watch` container:
+   ```
+   Watching 2 application(s): Me (…4567), Wife (…4321), checking every 1 hour
+   [2026-12-16 13:00] Me (…4567): first check, saved the current status:
+   Status: Pending Submission of Dependant Passport (45%)
+   ...
+   ```
+   Each application's current status is also posted to your Telegram topic.
+8. Optional: open **Terminal**, pick the `emgs-watch` container, and run
+   ```
+   python3 /app/emgs_status_watch.py --test-notify   # a test message per topic
+   python3 /app/emgs_status_watch.py --show          # current status summaries
+   ```
+
+**Later**
+
+- **Change settings** (add a passport, change the interval): edit the
+  variables, then **Redeploy**. A plain restart doesn't pick up new values.
+- **Get code updates:** click **Redeploy**. A public repository isn't watched
+  for new commits unless you add a webhook.
+- Statuses are kept in the `emgs-data` volume, so redeploys don't cause false
+  "changed" alerts. Each start does post the current statuses once (turn that
+  off with `EMGS_STARTUP_MESSAGE=off`).
+- Coolify may show the status as **Running (unknown)**: the container has no
+  health check because it isn't a website. The logs show the real state.
+
+**If something goes wrong**
+
+| What you see | Fix |
+|---|---|
+| Logs: `Set EMGS_APPLICATIONS…` or `isn't in the form…` | Typo in `EMGS_APPLICATIONS`: use `label=PASSPORT:CC`, comma-separated |
+| Logs: `TELEGRAM_TOPIC_ID must be a number` | You entered the topic's name; use its ID |
+| `--test-notify`: `Telegram said: chat not found` | Wrong chat ID, or the bot isn't in the group |
+| Logs: `Telegram message failed: … message thread not found` | Wrong topic ID (e.g. the example `#42` left in) |
+| Telegram: `settings problem: nationality … isn't one of the site's codes` | Wrong country code: fix it and redeploy |
 
 Other platforms that run a Dockerfile or Compose file (Portainer, CapRover,
 Dokploy, a Synology NAS…) work the same way: build from this repo, set the

@@ -22,6 +22,11 @@ Where alerts go (any or all; with none, changes are only printed):
   NTFY_SERVER         ntfy server (default: https://ntfy.sh)
   NTFY_TOKEN          Access token, for a protected ntfy server
 
+Startup message:
+  EMGS_STARTUP_MESSAGE    In --loop mode, post each application's current status
+                          when the watcher starts (deploy, redeploy, restart).
+                          Default: on. Set to off for change alerts only.
+
 How often:
   EMGS_CHECK_INTERVAL     Time between checks in --loop mode, e.g. 15m, 30m, 1h,
                           6h, 1d (a plain number means minutes). Default: 1h.
@@ -610,8 +615,19 @@ def save_state(path, state):
 
 # ---------------------------------------------------------------- main logic
 
-def run_round(apps, state_file):
-    """Checks every application once. Returns True if every check worked."""
+def startup_message_enabled():
+    return env("EMGS_STARTUP_MESSAGE", "on").lower() not in ("off", "false", "no", "0")
+
+
+def run_round(apps, state_file, announce=None, every=None):
+    """Checks every application once. Returns True if every check worked.
+
+    announce: applications whose current status should be posted even if it
+    hasn't changed (the startup message); each is removed once posted, so one
+    that fails now is posted after its next successful check. An application's
+    very first check is always posted too, unless startup messages are off.
+    every: the check interval, mentioned in those messages."""
+    announce = set() if announce is None else announce
     state = load_state(state_file)
     secret = load_secret(state_file)
     keys = {app: app.key(secret) for app in apps}
@@ -649,7 +665,8 @@ def run_round(apps, state_file):
             continue
 
         previous = entry.get("status")
-        if previous is not None and entry.get("format") != STATE_FORMAT:
+        migrated = previous is not None and entry.get("format") != STATE_FORMAT
+        if migrated:
             # Saved by an older version, which kept the whole page. Comparing
             # would look like a change, so save the new summary quietly instead.
             print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: updated the saved status to the "
@@ -659,15 +676,22 @@ def run_round(apps, state_file):
         entry.pop("fail_alerted", None)
         entry.update(status=text, format=STATE_FORMAT, failures=0,
                      checked_at=now.isoformat(timespec="seconds"))
+        changed = previous is not None and previous != text
         if previous is None:
             print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: first check, saved the current status:\n{text}",
                   flush=True)
-        elif previous != text:
+        elif changed:
             entry["changed_at"] = now.isoformat(timespec="seconds")
             notify(f"EMGS visa status changed: {app.name}",
                    f"{text}\n\nBefore:\n{previous.splitlines()[0]}", app.telegram_topic)
-        else:
+        elif not migrated:
             print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: no change", flush=True)
+        if not changed and startup_message_enabled() and (app in announce or previous is None):
+            pace = f", checking every {describe(every)}" if every else ""
+            notify(f"EMGS current status: {app.name}",
+                   f"{text}\n\nWatching for changes{pace}. "
+                   "You'll get a message here when anything changes.", app.telegram_topic)
+        announce.discard(app)
         save_state(state_file, state)  # save as we go, so a crash loses nothing
 
     if newly_failing:
@@ -751,7 +775,7 @@ def main():
             print("Note: no Telegram or ntfy settings, so changes are only printed here.",
                   file=sys.stderr, flush=True)
 
-        if not args.loop:
+        if not args.loop:  # e.g. from cron: no startup message, but first checks are posted
             return 0 if run_round(apps, state_file) else 1
     except ConfigError as e:
         print(e, file=sys.stderr)
@@ -763,10 +787,13 @@ def watch_forever(apps, state_file, interval):
     """The --loop mode. It never exits on its own: if it did, Docker would restart it
     and each restart would check the site again, however short the interval."""
     warned = False  # told the user about an unexpected error since the last good round
+    # Post everyone's current status once at startup (deploy, redeploy, restart),
+    # so you know it's running and where things stand.
+    announce = set(apps) if startup_message_enabled() else set()
     while True:
         started = time.monotonic()
         try:
-            run_round(apps, state_file)
+            run_round(apps, state_file, announce, interval)
             warned = False
         except ConfigError as e:
             # Retrying won't help, so say so once and wait to be fixed and restarted.
