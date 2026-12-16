@@ -15,20 +15,29 @@ often as you choose (every hour by default) and keeps you posted on Telegram
   status. See [Status lookup bot](#status-lookup-bot-optional).
 
 Alerts name each passport by its label and the end of its number, e.g.
-`Bob (…4321)`, never the full number. Each alert holds only what matters:
+`Bob · …4321 🇮🇳`, never the full number. Each alert holds only what matters.
+On Telegram it's laid out for a phone (bold status, a progress bar, open
+issues set apart, long comments folded until tapped):
 
 ```
-EMGS visa status changed: Bob (…4321)
+🔔 Status changed
+Bob · …4321 🇮🇳
 
-Status: Pending additional document from institution (20%)
+⚠️ Pending additional document from institution
+▰▰▱▱▱▱▱▱▱▱  20%
+
 Additional document(s) are required to process your application.
-Issue: Marriage Certificate: Open (updated 15/12/2026)
-1) We have received the copy of the translated marriage certificate. ...
-Latest update: 11/12/2026: Pending additional document from institution
 
-Before:
-Status: Document checking in progress (10%)
+📌 Marriage Certificate: Open
+Updated 15/12/2026
+┃ 1) We have received the copy of the translated marriage certificate. ...
+
+🗓 Last updated 11/12/2026
+
+Before: Document checking in progress (10%)
 ```
+
+ntfy and the logs get the same facts as plain lines.
 
 The applicant's name, the passport and application numbers, and the page's
 fixed help text are left out, so they're never sent or saved. A change in any
