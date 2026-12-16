@@ -4,7 +4,8 @@ services:
     restart: unless-stopped
     environment:
       # Passports: 'label=PASSPORT:NATIONALITY#topic, ...' (see .env.example)
-      - EMGS_APPLICATIONS=${EMGS_APPLICATIONS:?set EMGS_APPLICATIONS}
+      # (may be empty only with EMGS_BOT=true, to run just the lookup bot)
+      - EMGS_APPLICATIONS=${EMGS_APPLICATIONS:-}
       # Telegram alerts
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
@@ -18,6 +19,9 @@ services:
       - EMGS_FAIL_ALERT_AFTER=${EMGS_FAIL_ALERT_AFTER:-6h}
       # Post current statuses when the watcher starts (true/false)
       - EMGS_STARTUP_MESSAGE=${EMGS_STARTUP_MESSAGE:-true}
+      # Status lookup bot: true/false, and optional allowed chat IDs
+      - EMGS_BOT=${EMGS_BOT:-false}
+      - EMGS_BOT_CHATS=${EMGS_BOT_CHATS:-}
     volumes:
       - emgs-data:/data
 
