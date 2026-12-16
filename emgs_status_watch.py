@@ -889,53 +889,66 @@ class Bot:
     # --- button taps
 
     def tap(self, query):
-        """Handles a button tap: a country for /track, or Check again."""
+        """Handles a button tap: a country for /track, or Check again. Telegram wants
+        a tap acknowledged within seconds, so that comes first and the lookup after."""
         data, sender = query.get("data") or "", query.get("from") or {}
         msg = query.get("message") or {}
         chat_id = (msg.get("chat") or {}).get("id")
-        note = ""
+        note, work = "", None
+        if chat_id is None or (self.allowed and chat_id not in self.allowed):
+            note = "This button isn't available here."
+        elif data.startswith("cc:"):
+            note, work = self.tap_country(msg, (chat_id, sender.get("id")), data[3:])
+        elif data.startswith("again:"):
+            note, work = self.tap_again(msg, chat_id, data)
         try:
-            if chat_id is None or (self.allowed and chat_id not in self.allowed):
-                note = "This button isn't available here."
-            elif data.startswith("cc:"):
-                note = self.tap_country(msg, (chat_id, sender.get("id")), data[3:])
-            elif data.startswith("again:"):
-                note = self.tap_again(msg, chat_id, data)
-        finally:
             telegram_call("answerCallbackQuery", {"callback_query_id": query["id"], "text": note})
+        except RuntimeError as e:  # e.g. a tap from before a restart: still do the work
+            print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't acknowledge a button tap: {e}",
+                  file=sys.stderr, flush=True)
+        if work:
+            work()
 
     def tap_country(self, msg, key, code):
+        """(the note shown on the tap, the work to do after it, or None)."""
         conv = self.conversation(*key)
         if not conv or conv["step"] != "country":
-            return "This question has expired, or it's someone else's. Send /track to start."
+            return "This question has expired, or it's someone else's. Send /track to start.", None
         conv["at"] = time.monotonic()
         if code == "other":
             conv["step"] = "country-typed"
-            self.edit(msg, "Which country issued it?")
-            self.ask(msg, "Type the country's name or two-letter code.", "e.g. India or IN")
-            return ""
+
+            def other():
+                self.edit(msg, "Which country issued it?")
+                self.ask(msg, "Type the country's name or two-letter code.", "e.g. India or IN")
+            return "", other
         if code not in BOT_COUNTRIES:
-            return "Unknown country."
+            return "Unknown country.", None
         wait = self.cooldown(key[0])
         if wait:  # keep the buttons, so they can tap again after the wait
-            return f"One lookup at a time, please: try again in {wait} seconds."
-        self.edit(msg, f"Country: {flag(code)} {code}")
-        self.finish(msg, key, conv, code)
-        return ""
+            return f"One lookup at a time, please: try again in {wait} seconds.", None
+
+        def look_up():
+            self.edit(msg, f"Country: {flag(code)} {code}")
+            self.finish(msg, key, conv, code)
+        return "Checking…", look_up
 
     def tap_again(self, msg, chat_id, data):
+        """(the note shown on the tap, the work to do after it, or None)."""
         _, passport, code = (data.split(":") + ["", ""])[:3]
         if not (re.fullmatch(r"[A-Z0-9]{5,16}", passport) and re.fullmatch(r"[A-Z]{2}", code)):
-            return "This button no longer works. Send /track to look it up again."
+            return "This button no longer works. Send /track to look it up again.", None
         wait = self.cooldown(chat_id)
         if wait:
-            return f"One lookup at a time, please: try again in {wait} seconds."
+            return f"One lookup at a time, please: try again in {wait} seconds.", None
         self.last_lookup[chat_id] = time.monotonic()
         app = Application(passport, code)
-        # Update the result in place, with the time, so it's clear it was rechecked.
-        self.edit(msg, f"{bot_lookup(app)}\n\nChecked again {datetime.now():%d/%m/%Y %H:%M}",
-                  again_button(app))
-        return "Updated"
+
+        def look_up():
+            # Update the result in place, with the time, so it's clear it was rechecked.
+            self.edit(msg, f"{bot_lookup(app)}\n\nChecked again {datetime.now():%d/%m/%Y %H:%M}",
+                      again_button(app))
+        return "Checking…", look_up
 
     def edit(self, msg, text, markup=None):
         params = {"chat_id": msg["chat"]["id"], "message_id": msg["message_id"],
