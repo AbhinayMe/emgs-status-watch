@@ -1,0 +1,194 @@
+import time
+
+import pytest
+
+from emgs_watch import bot as botmod
+from emgs_watch import telegram
+
+
+def message(text, chat=5, kind="private", user=7, reply_to_bot=False, topic=None):
+    msg = {
+        "message_id": 1,
+        "date": int(time.time()),
+        "chat": {"id": chat, "type": kind},
+        "from": {"id": user},
+        "text": text,
+    }
+    if reply_to_bot:
+        msg["reply_to_message"] = {"from": {"id": 1, "is_bot": True}}
+    if topic:
+        msg.update(message_thread_id=topic, is_topic_message=True)
+    return msg
+
+
+def tap(data, chat=5, user=7):
+    return {"id": "q1", "data": data, "from": {"id": user}, "message": {"chat": {"id": chat}, "message_id": 50}}
+
+
+@pytest.fixture
+def bot(site, tg):
+    site.results["A1234567"] = "result_issue"
+    return botmod.Bot()
+
+
+def ready(bot):
+    """Skips the wait between lookups."""
+    bot.last_lookup.clear()
+
+
+def test_help(bot, tg):
+    for text in ("/start", "/help", "/status", "/help@emgs_tracker_bot"):
+        bot.handle(message(text))
+    assert tg.texts() == [botmod.BOT_HELP] * 4
+
+
+def test_status_in_one_line(bot, tg, site):
+    bot.handle(message("/status a1234567 india"))
+    [sent] = tg.sent()
+    assert sent["parse_mode"] == "HTML"
+    assert sent["text"].startswith("<b>Passport</b> · <code>…4567</code> 🇮🇳\n\n⚠️ <b>Pending additional")
+    assert sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "again:A1234567:IN"
+    assert sent["reply_markup"]["inline_keyboard"][0][1]["callback_data"] == "hist:A1234567:IN"
+    assert site.posts[-1]["travel_doc_no"] == "A1234567"
+
+
+def test_private_chats_need_no_command(bot, tg):
+    bot.handle(message("A1234567 IN"))
+    assert "Pending additional document" in tg.texts()[0]
+
+
+def test_no_record_and_unknown_country(bot, tg):
+    bot.handle(message("/status B7654321 NG"))
+    ready(bot)
+    bot.handle(message("/status B7654321 Atlantis"))
+    bot.handle(message("/status nonsense"))
+    no_record, unknown, usage = tg.texts()
+    assert no_record.startswith("EMGS has no record for passport …4321 (NG)")
+    assert unknown.startswith("I don't know the country 'Atlantis'")
+    assert usage.startswith("I need a passport number and a country")
+
+
+def test_country_names_match_by_prefix_only_when_unique(bot, tg):
+    assert bot.countries.resolve("indo") == "ID"
+    assert bot.countries.resolve("ni") is None  # Niger or Nigeria
+    assert bot.countries.resolve("nigeria") == "NG"
+
+
+def test_one_lookup_at_a_time(bot, tg):
+    bot.handle(message("/status A1234567 IN"))
+    bot.handle(message("/status A1234567 IN"))
+    assert tg.texts()[1].startswith("One lookup at a time, please: try again in")
+
+
+def test_track_step_by_step_with_a_country_button(bot, tg):
+    bot.handle(message("/track"))
+    bot.handle(message("not a passport!"))
+    bot.handle(message("a123-4567"))
+    ask, again, which = tg.sent()
+    assert ask["reply_markup"]["force_reply"] is True
+    assert again["text"].startswith("That doesn't look like a passport number")
+    buttons = [b["callback_data"] for row in which["reply_markup"]["inline_keyboard"] for b in row]
+    assert buttons == ["cc:IN", "cc:NG", "cc:BD", "cc:PK", "cc:ID", "cc:CN", "cc:other"]
+    assert which["reply_markup"]["inline_keyboard"][0][0]["text"] == "🇮🇳 India"
+
+    bot.tap(tap("cc:IN"))
+    assert tg.sent("answerCallbackQuery")[-1]["text"] == "Checking…"
+    assert tg.texts("editMessageText") == ["Country: 🇮🇳 IN"]
+    assert "Pending additional document" in tg.texts()[-1]
+    assert bot.chats == {}  # the conversation is over
+
+
+def test_track_with_a_typed_country(bot, tg):
+    bot.handle(message("/track"))
+    bot.handle(message("A1234567"))
+    bot.tap(tap("cc:other"))
+    assert tg.texts()[-1] == "Type the country's name or two-letter code."
+    bot.handle(message("Atlantis"))
+    assert "I don't know the country" in tg.texts()[-1]
+    bot.handle(message("india"))
+    assert "Pending additional document" in tg.texts()[-1]
+
+
+def test_expired_or_someone_elses_question(bot, tg):
+    bot.tap(tap("cc:IN"))
+    assert tg.sent("answerCallbackQuery")[0]["text"].startswith("This question has expired")
+
+
+def test_track_conversations_expire(bot, tg, monkeypatch):
+    bot.handle(message("/track"))
+    bot.chats[(5, 7)]["at"] -= botmod.BOT_CONVERSATION + 1
+    bot.handle(message("A1234567"))  # no longer an answer: read as a one-line lookup
+    assert tg.texts()[-1].startswith("I need a passport number and a country")
+
+
+def test_cancel(bot, tg):
+    bot.handle(message("/track"))
+    bot.handle(message("/cancel"))
+    assert bot.chats == {} and tg.texts()[-1] == "OK, stopped. Send /track to start again."
+
+
+def test_groups_only_hear_commands_and_answers(bot, tg):
+    bot.handle(message("hello there", chat=-100, kind="supergroup"))
+    assert tg.calls == []
+    bot.handle(message("/track", chat=-100, kind="supergroup", topic=9))
+    assert tg.sent()[-1]["message_thread_id"] == 9
+    bot.handle(message("A1234567", chat=-100, kind="supergroup"))  # not a reply to the bot
+    assert len(tg.sent()) == 1
+    bot.handle(message("A1234567", chat=-100, kind="supergroup", reply_to_bot=True, topic=9))
+    assert tg.texts()[-1].startswith("Which country issued it?")
+
+
+def test_allowed_chats(site, tg):
+    b = botmod.Bot(frozenset({-100}))
+    b.handle(message("/status A1234567 IN"))
+    b.tap(tap("again:A1234567:IN"))
+    assert tg.texts() == ["Sorry, this bot only answers in the chats it's set up for."]
+    assert tg.sent("answerCallbackQuery")[0]["text"] == "This button isn't available here."
+
+
+def test_check_again_edits_the_result_in_place(bot, tg):
+    bot.tap(tap("again:A1234567:IN"))
+    [edit] = tg.sent("editMessageText")
+    assert edit["message_id"] == 50 and "<i>Checked again " in edit["text"]
+    assert edit["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "again:A1234567:IN"
+
+
+def test_history_button(bot, tg):
+    bot.tap(tap("hist:A1234567:IN"))
+    assert tg.sent("answerCallbackQuery")[0]["text"] == "Getting the history…"
+    [history] = tg.texts()
+    assert history.startswith("📜 <b>Passport</b> · <code>…4567</code> 🇮🇳")
+    assert "🗓 <b>Progress history</b>" in history and "<i>As of " in history
+    assert "JANE DOE" not in history
+
+
+def test_broken_buttons(bot, tg):
+    bot.tap(tap("again:bad"))
+    assert tg.sent("answerCallbackQuery")[0]["text"].startswith("This button no longer works")
+
+
+def test_site_down(bot, tg, monkeypatch):
+    from emgs_watch import client
+
+    def down(*args, **kwargs):
+        raise RuntimeError("timed out")
+
+    monkeypatch.setattr(client, "fetch", down)
+    bot.handle(message("/status A1234567 IN"))
+    assert tg.texts() == ["I couldn't reach the EMGS site just now. Please try again in a few minutes."]
+    bot.countries.codes = {"IN": "INDIA"}
+    bot.countries.fetched = time.monotonic()
+    ready(bot)
+    bot.handle(message("/status A1234567 IN"))
+    assert tg.texts()[-1].startswith("I couldn't get the status from the EMGS site")
+
+
+def test_formatting_refused_sends_plain_text(bot, tg):
+    tg.fail_html = True
+    bot.handle(message("/status A1234567 IN"))
+    plain = tg.sent()[-1]
+    assert "parse_mode" not in plain and plain["text"].startswith("Passport · …4567 🇮🇳")
+
+
+def test_plain_text():
+    assert telegram.plain_text("<b>A &amp; B</b>") == "A & B"
