@@ -27,7 +27,8 @@ Startup message:
                           when the watcher starts (deploy, redeploy, restart).
                           true (default) or false, for change alerts only.
 
-Lookup bot (people send a passport number and country, the bot replies with the status):
+Lookup bot (/track asks for a passport number and country, /status takes both
+in one line; the bot replies with the status):
   EMGS_BOT            true to run the bot alongside the watcher in --loop mode
                       (default false). With no applications set, only the bot runs.
   EMGS_BOT_CHATS      Optional: the chat IDs the bot answers, comma-separated.
@@ -638,15 +639,15 @@ def save_state(path, state):
 
 BOT_COOLDOWN = 30        # seconds a chat waits between lookups, to go easy on the site
 BOT_STALE = 10 * 60      # messages older than this (sent while it was down) are skipped
+BOT_CONVERSATION = 10 * 60  # a /track conversation left this long is forgotten
+BOT_COUNTRIES = ("IN", "NG", "BD", "PK", "ID", "CN")  # the buttons /track offers
 BOT_HELP = (
-    "Send me a passport number and its country, and I'll reply with the "
-    "application's current EMGS visa status.\n\n"
-    "For example:\n"
-    "/status A1234567 IN\n"
-    "/status A1234567 India\n\n"
-    "In a private chat with me you can leave out /status. The country can be "
-    "the two-letter code or the country's name. Your passport number is used "
-    "only for this lookup: it isn't saved or logged.")
+    "I look up EMGS visa application statuses.\n\n"
+    "/track: I'll ask for the passport number, then the country.\n"
+    "/status A1234567 IN: the same in one line (the country can also be its name, "
+    "e.g. India). In a private chat you can leave out /status.\n"
+    "/cancel: stop a /track you've started.\n\n"
+    "Each result has a Check again button. Passport numbers aren't saved or logged.")
 LOOKUP = re.compile(r"^(?P<pp>[A-Za-z0-9]{5,16})\s*[:\s,]\s*(?P<nat>[A-Za-z][A-Za-z .'()-]*)$")
 
 
@@ -693,89 +694,291 @@ class Countries:
         starts = [code for name, code in by_name.items() if name.startswith(text.lower())]
         return starts[0] if len(starts) == 1 else None
 
+    def names(self):
+        """Code -> the site's name for it (fetched if needed)."""
+        if not self.codes:
+            self.resolve("IN")
+        return self.codes
 
-def bot_answer(text, countries):
-    """The reply to a lookup request (the words after /status, or a private message)."""
-    m = LOOKUP.match(text.strip())
-    if not m:
-        return ("I need a passport number and a country, e.g.\n/status A1234567 IN\n\n"
-                "Send /help for more.")
-    try:
-        code = countries.resolve(m["nat"])
-    except Exception as e:
-        print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't load the country list: {e}",
-              file=sys.stderr, flush=True)
-        return "I couldn't reach the EMGS site just now. Please try again in a few minutes."
-    if not code:
-        return (f"I don't know the country {m['nat'].strip()!r}. Use its two-letter code "
-                "(e.g. IN for India, NG for Nigeria) or its full name as EMGS spells it.")
-    app = Application(m["pp"].upper(), code)
+
+def bot_lookup(app):
+    """Looks up one application and returns the reply text."""
     try:
         summary = check_status(app)
     except Exception as e:
         print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: lookup failed: {e}", file=sys.stderr, flush=True)
         return "I couldn't get the status from the EMGS site just now. Please try again in a few minutes."
     if summary == NO_RECORD:
-        return (f"EMGS has no record for passport {app.tail} ({code}). Check the number and the "
-                "country; a new application can take a few days to show up.")
-    return f"EMGS visa status for passport {app.tail} ({code}):\n\n{summary}"
+        return (f"EMGS has no record for passport {app.tail} ({app.nationality}). Check the number "
+                "and the country; a new application can take a few days to show up.")
+    return f"EMGS visa status for passport {app.tail} ({app.nationality}):\n\n{summary}"
 
 
-def bot_reply(msg, text):
-    params = {"chat_id": msg["chat"]["id"], "text": text[:4000],
-              "disable_web_page_preview": True,
-              "reply_parameters": {"message_id": msg["message_id"],
-                                   "allow_sending_without_reply": True}}
-    if msg.get("is_topic_message") and msg.get("message_thread_id"):
-        params["message_thread_id"] = msg["message_thread_id"]
-    telegram_call("sendMessage", params)
+def resolve_country(countries, text):
+    """(code, None) or (None, the reply explaining what went wrong)."""
+    try:
+        code = countries.resolve(text)
+    except Exception as e:
+        print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't load the country list: {e}",
+              file=sys.stderr, flush=True)
+        return None, "I couldn't reach the EMGS site just now. Please try again in a few minutes."
+    if not code:
+        return None, (f"I don't know the country {text.strip()!r}. Use its two-letter code "
+                      "(e.g. IN for India, NG for Nigeria) or its full name as EMGS spells it.")
+    return code, None
 
 
-def bot_handle(msg, countries, last_lookup, allowed):
-    """Answers one incoming message, if it's for the bot."""
-    chat = msg.get("chat") or {}
-    text = (msg.get("text") or "").strip()
-    if not chat or not text or (msg.get("from") or {}).get("is_bot"):
-        return
-    private = chat.get("type") == "private"
-    command, _, rest = text.partition(" ") if text.startswith("/") else ("", "", text)
-    command = command.split("@")[0].lower()
-    if command not in ("", "/start", "/help", "/status") or (not command and not private):
-        return  # in groups, only answer the bot's own commands
-    if allowed and chat["id"] not in allowed:
-        if private or command:
-            bot_reply(msg, "Sorry, this bot only answers in the chats it's set up for.")
-        return
-    if command in ("/start", "/help") or (command == "/status" and not rest.strip()):
-        bot_reply(msg, BOT_HELP)
-        return
-    if not LOOKUP.match(rest.strip()):
-        bot_reply(msg, bot_answer(rest, countries))  # explains the format; no site lookup
-        return
-    wait = BOT_COOLDOWN - (time.monotonic() - last_lookup.get(chat["id"], -BOT_COOLDOWN))
-    if wait > 0:
-        bot_reply(msg, f"One lookup at a time, please: try again in {int(wait) + 1} seconds.")
-        return
-    last_lookup[chat["id"]] = time.monotonic()
-    bot_reply(msg, bot_answer(rest, countries))
+def bot_answer(text, countries):
+    """The reply to a one-line lookup (the words after /status, or a private message):
+    (text, the application looked up or None)."""
+    m = LOOKUP.match(text.strip())
+    if not m:
+        return ("I need a passport number and a country, e.g.\n/status A1234567 IN\n\n"
+                "Or send /track and I'll ask for them one at a time."), None
+    code, problem = resolve_country(countries, m["nat"])
+    if problem:
+        return problem, None
+    app = Application(m["pp"].upper(), code)
+    return bot_lookup(app), app
+
+
+def flag(code):
+    return "".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in code)
+
+
+def again_button(app):
+    """The "Check again" button under a result. The passport rides in the button's
+    data, which Telegram keeps with the message; nothing is stored by the bot."""
+    return {"inline_keyboard": [[{"text": "🔄 Check again",
+                                  "callback_data": f"again:{app.passport}:{app.nationality}"}]]}
+
+
+class Bot:
+    """Answers lookups: /status in one line, or /track step by step."""
+
+    def __init__(self, allowed=frozenset()):
+        self.allowed = allowed
+        self.countries = Countries()
+        self.last_lookup = {}   # chat ID -> when it last looked something up
+        self.chats = {}         # (chat ID, user ID) -> a /track conversation in progress
+
+    # --- sending
+
+    def send(self, chat_id, text, reply_to=None, topic=None, markup=None):
+        params = {"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True}
+        if reply_to:
+            params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        if topic:
+            params["message_thread_id"] = topic
+        if markup:
+            params["reply_markup"] = markup
+        return telegram_call("sendMessage", params)
+
+    def reply(self, msg, text, markup=None):
+        topic = msg.get("message_thread_id") if msg.get("is_topic_message") else None
+        return self.send(msg["chat"]["id"], text, msg["message_id"], topic, markup)
+
+    def ask(self, msg, text, placeholder):
+        """A question whose answer box opens by itself; in a group, only for the asker."""
+        return self.reply(msg, text, {"force_reply": True, "selective": True,
+                                      "input_field_placeholder": placeholder})
+
+    # --- rules
+
+    def cooldown(self, chat_id):
+        """Seconds this chat must still wait before its next lookup (0: go ahead)."""
+        wait = BOT_COOLDOWN - (time.monotonic() - self.last_lookup.get(chat_id, -BOT_COOLDOWN))
+        return int(wait) + 1 if wait > 0 else 0
+
+    def conversation(self, chat_id, user_id):
+        conv = self.chats.get((chat_id, user_id))
+        if conv and time.monotonic() - conv["at"] > BOT_CONVERSATION:
+            del self.chats[(chat_id, user_id)]
+            return None
+        return conv
+
+    # --- messages
+
+    def handle(self, msg):
+        """Answers one incoming message, if it's for the bot."""
+        chat = msg.get("chat") or {}
+        sender = msg.get("from") or {}
+        text = (msg.get("text") or "").strip()
+        if not chat or not text or sender.get("is_bot"):
+            return
+        private = chat.get("type") == "private"
+        command, _, rest = text.partition(" ") if text.startswith("/") else ("", "", text)
+        command = command.split("@")[0].lower()
+        conv = self.conversation(chat["id"], sender.get("id"))
+        # In a group, plain text counts only as an answer to the bot's question.
+        answering = conv and not command and (private or (
+            (msg.get("reply_to_message") or {}).get("from") or {}).get("is_bot"))
+        if not answering and (command not in ("", "/start", "/help", "/status", "/track", "/cancel")
+                              or (not command and not private)):
+            return
+        if self.allowed and chat["id"] not in self.allowed:
+            self.reply(msg, "Sorry, this bot only answers in the chats it's set up for.")
+            return
+        key = (chat["id"], sender.get("id"))
+        if command == "/cancel":
+            self.chats.pop(key, None)
+            self.reply(msg, "OK, stopped. Send /track to start again.")
+        elif command in ("/start", "/help") or (command == "/status" and not rest.strip()):
+            self.reply(msg, BOT_HELP)
+        elif command == "/track":
+            self.chats[key] = {"step": "passport", "at": time.monotonic()}
+            self.ask(msg, "What's the passport number?", "e.g. A1234567")
+        elif answering:
+            self.answer(msg, key, conv, text)
+        else:  # /status PASSPORT COUNTRY, or the same in a private chat without /status
+            if not LOOKUP.match(rest.strip()):
+                self.reply(msg, bot_answer(rest, self.countries)[0])  # explains the format
+                return
+            if self.wait_reply(msg, chat["id"]):
+                return
+            text, app = bot_answer(rest, self.countries)
+            self.reply(msg, text, again_button(app) if app else None)
+
+    def wait_reply(self, msg, chat_id):
+        """Replies and returns True if the chat must wait; otherwise starts its wait."""
+        wait = self.cooldown(chat_id)
+        if wait:
+            self.reply(msg, f"One lookup at a time, please: try again in {wait} seconds.")
+            return True
+        self.last_lookup[chat_id] = time.monotonic()
+        return False
+
+    def answer(self, msg, key, conv, text):
+        """The next step of /track: the passport number, then a typed country."""
+        conv["at"] = time.monotonic()
+        if conv["step"] == "passport":
+            passport = re.sub(r"[\s-]", "", text).upper()
+            if not re.fullmatch(r"[A-Z0-9]{5,16}", passport):
+                self.ask(msg, "That doesn't look like a passport number (5 to 16 letters and "
+                         "digits). What's the passport number? Or /cancel.", "e.g. A1234567")
+                return
+            conv.update(step="country", passport=passport)
+            self.reply(msg, "Which country issued it? Tap one, or tap Other to type it.",
+                       self.country_buttons())
+            return
+        code, problem = resolve_country(self.countries, text)
+        if problem:
+            self.ask(msg, problem + "\n\nWhich country? Or /cancel.", "e.g. India or IN")
+            return
+        self.finish(msg, key, conv, code)
+
+    def finish(self, msg, key, conv, code):
+        """Looks up the passport and country collected by /track."""
+        if self.wait_reply(msg, key[0]):
+            return  # the conversation stays, so they can answer again after the wait
+        del self.chats[key]
+        app = Application(conv["passport"], code)
+        self.reply(msg, bot_lookup(app), again_button(app))
+
+    def country_buttons(self):
+        try:
+            names = self.countries.names()
+        except Exception:
+            names = {}
+        buttons = [{"text": f"{flag(c)} {names.get(c, c).title()}", "callback_data": f"cc:{c}"}
+                   for c in BOT_COUNTRIES]
+        rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+        rows.append([{"text": "Other: type it", "callback_data": "cc:other"}])
+        return {"inline_keyboard": rows}
+
+    # --- button taps
+
+    def tap(self, query):
+        """Handles a button tap: a country for /track, or Check again. Telegram wants
+        a tap acknowledged within seconds, so that comes first and the lookup after."""
+        data, sender = query.get("data") or "", query.get("from") or {}
+        msg = query.get("message") or {}
+        chat_id = (msg.get("chat") or {}).get("id")
+        note, work = "", None
+        if chat_id is None or (self.allowed and chat_id not in self.allowed):
+            note = "This button isn't available here."
+        elif data.startswith("cc:"):
+            note, work = self.tap_country(msg, (chat_id, sender.get("id")), data[3:])
+        elif data.startswith("again:"):
+            note, work = self.tap_again(msg, chat_id, data)
+        try:
+            telegram_call("answerCallbackQuery", {"callback_query_id": query["id"], "text": note})
+        except RuntimeError as e:  # e.g. a tap from before a restart: still do the work
+            print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't acknowledge a button tap: {e}",
+                  file=sys.stderr, flush=True)
+        if work:
+            work()
+
+    def tap_country(self, msg, key, code):
+        """(the note shown on the tap, the work to do after it, or None)."""
+        conv = self.conversation(*key)
+        if not conv or conv["step"] != "country":
+            return "This question has expired, or it's someone else's. Send /track to start.", None
+        conv["at"] = time.monotonic()
+        if code == "other":
+            conv["step"] = "country-typed"
+
+            def other():
+                self.edit(msg, "Which country issued it?")
+                self.ask(msg, "Type the country's name or two-letter code.", "e.g. India or IN")
+            return "", other
+        if code not in BOT_COUNTRIES:
+            return "Unknown country.", None
+        wait = self.cooldown(key[0])
+        if wait:  # keep the buttons, so they can tap again after the wait
+            return f"One lookup at a time, please: try again in {wait} seconds.", None
+
+        def look_up():
+            self.edit(msg, f"Country: {flag(code)} {code}")
+            self.finish(msg, key, conv, code)
+        return "Checking…", look_up
+
+    def tap_again(self, msg, chat_id, data):
+        """(the note shown on the tap, the work to do after it, or None)."""
+        _, passport, code = (data.split(":") + ["", ""])[:3]
+        if not (re.fullmatch(r"[A-Z0-9]{5,16}", passport) and re.fullmatch(r"[A-Z]{2}", code)):
+            return "This button no longer works. Send /track to look it up again.", None
+        wait = self.cooldown(chat_id)
+        if wait:
+            return f"One lookup at a time, please: try again in {wait} seconds.", None
+        self.last_lookup[chat_id] = time.monotonic()
+        app = Application(passport, code)
+
+        def look_up():
+            # Update the result in place, with the time, so it's clear it was rechecked.
+            self.edit(msg, f"{bot_lookup(app)}\n\nChecked again {datetime.now():%d/%m/%Y %H:%M}",
+                      again_button(app))
+        return "Checking…", look_up
+
+    def edit(self, msg, text, markup=None):
+        params = {"chat_id": msg["chat"]["id"], "message_id": msg["message_id"],
+                  "text": text[:4000], "disable_web_page_preview": True}
+        if markup:
+            params["reply_markup"] = markup
+        try:
+            telegram_call("editMessageText", params)
+        except RuntimeError as e:
+            if "not modified" not in str(e):
+                raise
 
 
 def run_bot():
     """Answers lookups sent to the bot, forever. Runs on its own thread in --loop
     mode (with EMGS_BOT=true), or on its own with --bot."""
-    allowed = bot_allowed_chats()
-    countries, last_lookup, offset, failures = Countries(), {}, None, 0
+    bot = Bot(bot_allowed_chats())
+    offset, failures = None, 0
     try:
         telegram_call("setMyCommands", {"commands": [
+            {"command": "track", "description": "Check a status, step by step"},
             {"command": "status", "description": "Check a status: /status PASSPORT COUNTRY"},
             {"command": "help", "description": "How to use this bot"}]})
     except Exception as e:
         print(f"(couldn't set the bot's command menu: {e})", file=sys.stderr, flush=True)
     print("Bot: answering status lookups"
-          + (f" in {len(allowed)} chat(s)" if allowed else " from anyone"), flush=True)
+          + (f" in {len(bot.allowed)} chat(s)" if bot.allowed else " from anyone"), flush=True)
     while True:
         try:
-            params = {"timeout": 50, "allowed_updates": ["message"]}
+            params = {"timeout": 50, "allowed_updates": ["message", "callback_query"]}
             if offset is not None:
                 params["offset"] = offset
             updates = telegram_call("getUpdates", params, timeout=60)
@@ -789,11 +992,14 @@ def run_bot():
             continue
         for u in updates:
             offset = u["update_id"] + 1
-            msg = u.get("message") or {}
-            if time.time() - msg.get("date", 0) > BOT_STALE:
-                continue
             try:
-                bot_handle(msg, countries, last_lookup, allowed)
+                if "callback_query" in u:
+                    bot.tap(u["callback_query"])
+                    continue
+                msg = u.get("message") or {}
+                if time.time() - msg.get("date", 0) > BOT_STALE:
+                    continue
+                bot.handle(msg)
             except Exception as e:  # never let one message stop the bot
                 print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't answer a message: {e}",
                       file=sys.stderr, flush=True)
