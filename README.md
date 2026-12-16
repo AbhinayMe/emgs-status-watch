@@ -6,8 +6,29 @@ ntfy push) **only when a status changes**. If checks keep failing for 6 hours,
 it sends one warning, so it can't stop working without you knowing.
 
 Alerts name each passport by its label and the end of its number, e.g.
-`Bob (…4321)`, never the full number. If the result page repeats the passport
-number, it's masked the same way before anything is shown, sent or saved.
+`Bob (…4321)`, never the full number. Each alert holds only what matters:
+
+```
+EMGS visa status changed: Bob (…4321)
+
+Status: Pending additional document from institution (20%)
+Additional document(s) are required to process your application.
+Issue: Marriage Certificate: Open (updated 15/12/2026)
+1) We have received the copy of the translated marriage certificate. ...
+Latest update: 11/12/2026: Pending additional document from institution
+
+Before:
+Status: Document checking in progress (10%)
+```
+
+The applicant's name, the passport and application numbers, and the page's
+fixed help text are left out, so they're never sent or saved. A change in any
+of the lines above (status, percentage, issues, latest update) sends an alert.
+A page that isn't a result, such as a maintenance page, counts as a failed
+check, never as a change.
+
+To see what it reads, run `--show`. `--show --raw` prints the whole page text
+(passport masked, names included), for checking the summary.
 
 It's a small Python script (standard library only) packaged as a Docker
 container, so it runs anywhere: a VPS, a home server or NAS, a Raspberry Pi,

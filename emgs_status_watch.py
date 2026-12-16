@@ -45,9 +45,11 @@ Usage:
 Each check submits the public "Track My Application" form, which includes
 ticking the box that agrees to the tracker's terms and privacy policy.
 An application's first check saves its status without alerting. After that,
-an alert goes out only when its status text changes. Alerts name each
+an alert goes out only when it changes. Only the status, percentage,
+explanation, open issues and latest update are kept from the result page;
+names and document/application numbers are dropped. Alerts name each
 application by its label and the end of the passport number (4 characters at
-most), and the passport number is masked wherever the result page repeats it. Errors, such as the site being down, are never
+most). Errors, such as the site being down, are never
 counted as a change; if checks keep failing, one warning is sent.
 """
 
@@ -78,6 +80,7 @@ TIMEOUT = 60
 DEFAULT_INTERVAL = "1h"
 MIN_INTERVAL = 10 * 60   # seconds; shorter only adds load on the EMGS site
 DEFAULT_FAIL_ALERT = "6h"
+STATE_FORMAT = 2         # 2: saved statuses are summaries, not the whole page
 PAUSE = 5             # seconds between applications, to go easy on the site
 TELEGRAM_API = "https://api.telegram.org"
 
@@ -335,7 +338,79 @@ def nationalities(page):
             re.findall(r'<option[^>]*value="([A-Z]{2})"[^>]*>\s*([^<]+)', m.group(0))}
 
 
-def check_status(app):
+DATE = re.compile(r"\d{1,2}/\d{1,2}/\d{4}$")
+NO_RECORD = "No record found."
+
+
+def after(lines, label):
+    """Index of the line after the first line equal to label, or None."""
+    try:
+        return lines.index(label) + 1
+    except ValueError:
+        return None
+
+
+def summarize(text):
+    """Turns the result page's text into the few lines worth watching: the status
+    and percentage, the site's explanation, open issues and the latest update.
+    Everything else on the page (the applicant's name, document and application
+    numbers, the fixed help text) is left out, so it's never shown, sent or saved.
+
+    Raises RuntimeError if the page isn't a result, e.g. a maintenance or
+    session-expired page, so that it counts as a failed check, not a change."""
+    lines = text.split("\n")
+    if NO_RECORD in lines:
+        return NO_RECORD
+
+    i = after(lines, "Application Status :")
+    if i is None or i >= len(lines) or lines[i].endswith(":"):
+        raise RuntimeError("The page didn't show an application status (the site may be down "
+                           "or its layout may have changed).")
+    status = lines[i]
+    out = []
+
+    # The percentage, and the site's explanation of it.
+    percent, explanation = "", []
+    j = after(lines, "What does the percentage mean?")
+    if j is not None and j < len(lines) and re.fullmatch(r"\d{1,3}%", lines[j]):
+        percent = lines[j]
+        for line in lines[j + 1:]:
+            if line == "Color Info:" or line.startswith("Application "):
+                break
+            explanation.append(line)
+    out.append(f"Status: {status}" + (f" ({percent})" if percent else ""))
+    if explanation:
+        out.append(" ".join(explanation))
+
+    # Open issues for the institution: "1." / name / (status / comment / date)...
+    # The newest status/comment/date comes first.
+    j = after(lines, "Updated At")
+    while j is not None and j + 4 < len(lines) and re.fullmatch(r"\d+\.", lines[j]):
+        name, state, k = lines[j + 1], lines[j + 2], j + 3
+        comment = []
+        while k < len(lines) and not DATE.fullmatch(lines[k]):
+            comment.append(lines[k])
+            k += 1
+        if k >= len(lines):
+            break
+        out.append(f"Issue: {name}: {state} (updated {lines[k]})")
+        if comment:
+            out.append(" ".join(comment))
+        # skip this issue's older entries, up to the next "2." or the end of the table
+        k += 1
+        while k < len(lines) and not re.fullmatch(r"\d+\.", lines[k]) \
+                and not lines[k].startswith("Application "):
+            k += 1
+        j = k
+
+    # The latest progress update: Date / Status / Remark header, newest row first.
+    j = after(lines, "Remark")
+    if j is not None and j + 1 < len(lines) and DATE.fullmatch(lines[j]):
+        out.append(f"Latest update: {lines[j]}: {lines[j + 1]}")
+    return "\n".join(out)
+
+
+def check_status(app, raw=False):
     opener = http_opener()
     page, form_key = get_form_page(opener)  # also sets the session cookie
     codes = nationalities(page)
@@ -354,7 +429,7 @@ def check_status(app):
     text = app.redact(parser.text())
     if not parser.found or not text:
         raise RuntimeError("The result page had no readable status; the page layout may have changed.")
-    return text
+    return text if raw else summarize(text)
 
 
 # ---------------------------------------------------------------- alerts
@@ -574,18 +649,23 @@ def run_round(apps, state_file):
             continue
 
         previous = entry.get("status")
-        if previous is not None:
-            previous = app.redact(previous)  # older versions saved it unmasked
+        if previous is not None and entry.get("format") != STATE_FORMAT:
+            # Saved by an older version, which kept the whole page. Comparing
+            # would look like a change, so save the new summary quietly instead.
+            print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: updated the saved status to the "
+                  "new format (no alert):\n" + text, flush=True)
+            previous = text
         entry.pop("failing_since", None)
         entry.pop("fail_alerted", None)
-        entry.update(status=text, failures=0, checked_at=now.isoformat(timespec="seconds"))
+        entry.update(status=text, format=STATE_FORMAT, failures=0,
+                     checked_at=now.isoformat(timespec="seconds"))
         if previous is None:
             print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: first check, saved the current status:\n{text}",
                   flush=True)
         elif previous != text:
             entry["changed_at"] = now.isoformat(timespec="seconds")
             notify(f"EMGS visa status changed: {app.name}",
-                   f"Now:\n{text}\n\nBefore:\n{previous}", app.telegram_topic)
+                   f"{text}\n\nBefore:\n{previous.splitlines()[0]}", app.telegram_topic)
         else:
             print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: no change", flush=True)
         save_state(state_file, state)  # save as we go, so a crash loses nothing
@@ -605,6 +685,9 @@ def main():
     ap.add_argument("--loop", action="store_true",
                     help="keep running, checking every EMGS_CHECK_INTERVAL (default 1h)")
     ap.add_argument("--show", action="store_true", help="print each current status and exit")
+    ap.add_argument("--raw", action="store_true",
+                    help="with --show: print all the page's text (passport masked, names "
+                         "included), to check what the summary is made from")
     ap.add_argument("--list-nationalities", action="store_true",
                     help="print the site's nationality codes and exit")
     ap.add_argument("--telegram-ids", action="store_true",
@@ -657,7 +740,7 @@ def main():
             for i, app in enumerate(apps):
                 if i:
                     time.sleep(PAUSE)
-                print(f"--- {app.name}\n{check_status(app)}")
+                print(f"--- {app.name}\n{check_status(app, raw=args.raw)}")
             return 0
 
         interval = check_interval() if args.loop else None
