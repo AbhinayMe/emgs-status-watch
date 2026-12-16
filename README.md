@@ -157,7 +157,7 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    **Private Repository (GitHub App)** instead.
 3. Under **Build configuration**, Coolify's **Smart Scan** should find:
    - **Docker Compose selected**: found `docker-compose.yml` in the base directory.
-   - **.env.example**: 7 variables, imported when you continue.
+   - **.env.example**: 8 variables, imported when you continue.
 
    Check the fields below it: **Branch** `main`, **Build pack** `Docker Compose`,
    **Docker Compose File** `docker-compose.yml`, **Base directory** `/`,
@@ -178,8 +178,9 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    | `NTFY_TOPIC` | leave empty for Telegram only |
    | `EMGS_CHECK_INTERVAL` | `1h` |
    | `EMGS_FAIL_ALERT_AFTER` | `6h` |
+   | `EMGS_STARTUP_MESSAGE` | `on` (post current statuses when it starts), or `off` |
 
-   Click **Import 7 Variables**, then **Continue**. Leave the domain empty: this
+   Click **Import 8 Variables**, then **Continue**. Leave the domain empty: this
    is a background worker, not a website.
 
 5. Recommended: in the resource's **Environment Variables**, open
