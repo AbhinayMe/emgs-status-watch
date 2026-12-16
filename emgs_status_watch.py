@@ -50,6 +50,7 @@ Usage:
   python3 emgs_status_watch.py                 check once (use with cron)
   python3 emgs_status_watch.py --loop          keep running, check every EMGS_CHECK_INTERVAL
   python3 emgs_status_watch.py --show          print each current status
+  python3 emgs_status_watch.py --show --history  print every update and comment
   python3 emgs_status_watch.py --telegram-ids  list chats and topics your bot has seen
   python3 emgs_status_watch.py --test-notify   send a test alert to every channel
   python3 emgs_status_watch.py --bot           only run the lookup bot
@@ -428,16 +429,71 @@ def summarize(text):
     return "\n".join(out)
 
 
+TABLE_HEADS = {"No.", "Date", "Status", "Remark", "Comment", "Updated At"}
+
+
+def history(text):
+    """The application's full trail from the result page's text: every row of the
+    progress table (date, status, remark), and every entry of each open issue
+    (newest first, as the site lists them). Like summarize(), it leaves out the
+    applicant's name and document numbers, and raises RuntimeError if the page
+    isn't a result."""
+    lines = text.split("\n")
+    if NO_RECORD in lines:
+        return NO_RECORD
+    head = summarize(text).split("\n")[0]  # "Status: ... (nn%)", and the page check
+    out = [head]
+
+    # Open issues: "1." / name / then (status / comment... / date) per entry.
+    issues = []
+    j = after(lines, "Updated At")
+    while j is not None and j + 4 < len(lines) and re.fullmatch(r"\d+\.", lines[j]):
+        name, k, entries = lines[j + 1], j + 2, []
+        while k + 1 < len(lines) and not re.fullmatch(r"\d+\.", lines[k]) \
+                and not lines[k].startswith("Application ") and lines[k] not in TABLE_HEADS:
+            state, k, comment = lines[k], k + 1, []
+            while k < len(lines) and not DATE.fullmatch(lines[k]):
+                comment.append(lines[k])
+                k += 1
+            if k >= len(lines):
+                break
+            entries.append(f"{lines[k]}: {state}" + (f"\n   {' '.join(comment)}" if comment else ""))
+            k += 1
+        issues.append((name, entries))
+        j = k
+    for name, entries in issues:
+        out.append(f"\nIssue: {name}")
+        out.extend(f" • {e}" for e in entries)
+
+    # Progress table: Date / Status / Remark header, then date / status / remark rows,
+    # newest first. A remark may be empty, or run over a few lines.
+    rows = []
+    j = after(lines, "Remark")
+    while j is not None and j + 1 < len(lines) and DATE.fullmatch(lines[j]):
+        date, status, k, remark = lines[j], lines[j + 1], j + 2, []
+        while k < len(lines) and not DATE.fullmatch(lines[k]) and len(remark) < 3 \
+                and not lines[k].startswith("Application ") and lines[k] not in TABLE_HEADS:
+            remark.append(lines[k])
+            k += 1
+        rows.append(f" • {date}: {status}" + (f"\n   {' '.join(remark)}" if remark else ""))
+        j = k
+    out.append("\nProgress history:" if rows else "\nNo progress history is shown yet.")
+    out.extend(rows)
+    return "\n".join(out)
+
+
 # One EMGS lookup at a time, so the watcher and the bot never hit the site at once.
 SITE_LOCK = threading.Lock()
 
 
-def check_status(app, raw=False):
+def check_status(app, raw=False, full=False):
+    """The summary of the result page; with full, its whole history();
+    with raw, all its text."""
     with SITE_LOCK:
-        return _check_status(app, raw)
+        return _check_status(app, raw, full)
 
 
-def _check_status(app, raw=False):
+def _check_status(app, raw=False, full=False):
     opener = http_opener()
     page, form_key = get_form_page(opener)  # also sets the session cookie
     codes = nationalities(page)
@@ -456,7 +512,9 @@ def _check_status(app, raw=False):
     text = app.redact(parser.text())
     if not parser.found or not text:
         raise RuntimeError("The result page had no readable status; the page layout may have changed.")
-    return text if raw else summarize(text)
+    if raw:
+        return text
+    return history(text) if full else summarize(text)
 
 
 # ---------------------------------------------------------------- alerts
@@ -647,7 +705,8 @@ BOT_HELP = (
     "/status A1234567 IN: the same in one line (the country can also be its name, "
     "e.g. India). In a private chat you can leave out /status.\n"
     "/cancel: stop a /track you've started.\n\n"
-    "Each result has a Check again button. Passport numbers aren't saved or logged.")
+    "Each result has a Check again button, and a History button for every update "
+    "and comment EMGS shows. Passport numbers aren't saved or logged.")
 LOOKUP = re.compile(r"^(?P<pp>[A-Za-z0-9]{5,16})\s*[:\s,]\s*(?P<nat>[A-Za-z][A-Za-z .'()-]*)$")
 
 
@@ -747,10 +806,28 @@ def flag(code):
 
 
 def again_button(app):
-    """The "Check again" button under a result. The passport rides in the button's
-    data, which Telegram keeps with the message; nothing is stored by the bot."""
-    return {"inline_keyboard": [[{"text": "🔄 Check again",
-                                  "callback_data": f"again:{app.passport}:{app.nationality}"}]]}
+    """The buttons under a result: Check again, and History. The passport rides in
+    the buttons' data, which Telegram keeps with the message; nothing is stored by
+    the bot."""
+    ref = f"{app.passport}:{app.nationality}"
+    return {"inline_keyboard": [[{"text": "🔄 Check again", "callback_data": f"again:{ref}"},
+                                 {"text": "📜 History", "callback_data": f"hist:{ref}"}]]}
+
+
+def bot_history(app):
+    """Looks up one application's full history and returns the reply text."""
+    try:
+        trail = check_status(app, full=True)
+    except Exception as e:
+        print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: history lookup failed: {e}",
+              file=sys.stderr, flush=True)
+        return "I couldn't get the history from the EMGS site just now. Please try again in a few minutes."
+    if trail == NO_RECORD:
+        return f"EMGS has no record for passport {app.tail} ({app.nationality})."
+    text = f"EMGS history for passport {app.tail} ({app.nationality}), newest first:\n\n{trail}"
+    if len(text) > 4000:  # Telegram's limit: keep the newest entries
+        text = text[:3900].rsplit("\n •", 1)[0] + "\n\n(Older entries left out: too long for one message.)"
+    return f"{text}\n\nAs of {datetime.now():%d/%m/%Y %H:%M}"
 
 
 class Bot:
@@ -901,6 +978,8 @@ class Bot:
             note, work = self.tap_country(msg, (chat_id, sender.get("id")), data[3:])
         elif data.startswith("again:"):
             note, work = self.tap_again(msg, chat_id, data)
+        elif data.startswith("hist:"):
+            note, work = self.tap_history(msg, chat_id, data)
         try:
             telegram_call("answerCallbackQuery", {"callback_query_id": query["id"], "text": note})
         except RuntimeError as e:  # e.g. a tap from before a restart: still do the work
@@ -933,22 +1012,35 @@ class Bot:
             self.finish(msg, key, conv, code)
         return "Checking…", look_up
 
-    def tap_again(self, msg, chat_id, data):
-        """(the note shown on the tap, the work to do after it, or None)."""
+    def tapped_app(self, chat_id, data):
+        """(the application a button names, or None, and the note if it can't go ahead)."""
         _, passport, code = (data.split(":") + ["", ""])[:3]
         if not (re.fullmatch(r"[A-Z0-9]{5,16}", passport) and re.fullmatch(r"[A-Z]{2}", code)):
-            return "This button no longer works. Send /track to look it up again.", None
+            return None, "This button no longer works. Send /track to look it up again."
         wait = self.cooldown(chat_id)
         if wait:
-            return f"One lookup at a time, please: try again in {wait} seconds.", None
+            return None, f"One lookup at a time, please: try again in {wait} seconds."
         self.last_lookup[chat_id] = time.monotonic()
-        app = Application(passport, code)
+        return Application(passport, code), ""
+
+    def tap_again(self, msg, chat_id, data):
+        """(the note shown on the tap, the work to do after it, or None)."""
+        app, problem = self.tapped_app(chat_id, data)
+        if not app:
+            return problem, None
 
         def look_up():
             # Update the result in place, with the time, so it's clear it was rechecked.
             self.edit(msg, f"{bot_lookup(app)}\n\nChecked again {datetime.now():%d/%m/%Y %H:%M}",
                       again_button(app))
         return "Checking…", look_up
+
+    def tap_history(self, msg, chat_id, data):
+        """Posts the full history as a reply to the result, which stays as it is."""
+        app, problem = self.tapped_app(chat_id, data)
+        if not app:
+            return problem, None
+        return "Getting the history…", lambda: self.reply(msg, bot_history(app))
 
     def edit(self, msg, text, markup=None):
         params = {"chat_id": msg["chat"]["id"], "message_id": msg["message_id"],
@@ -1121,6 +1213,9 @@ def main():
     ap.add_argument("--raw", action="store_true",
                     help="with --show: print all the page's text (passport masked, names "
                          "included), to check what the summary is made from")
+    ap.add_argument("--history", action="store_true",
+                    help="with --show: print each application's full history (every "
+                         "progress update and issue comment) instead of the summary")
     ap.add_argument("--list-nationalities", action="store_true",
                     help="print the site's nationality codes and exit")
     ap.add_argument("--telegram-ids", action="store_true",
@@ -1184,7 +1279,7 @@ def main():
             for i, app in enumerate(apps):
                 if i:
                     time.sleep(PAUSE)
-                print(f"--- {app.name}\n{check_status(app, raw=args.raw)}")
+                print(f"--- {app.name}\n{check_status(app, raw=args.raw, full=args.history)}")
             return 0
 
         interval = check_interval() if args.loop else None

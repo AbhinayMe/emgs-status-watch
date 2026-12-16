@@ -37,7 +37,8 @@ A page that isn't a result, such as a maintenance page, counts as a failed
 check, never as a change.
 
 To see what it reads, run `--show`. `--show --raw` prints the whole page text
-(passport masked, names included), for checking the summary.
+(passport masked, names included), for checking the summary, and
+`--show --history` prints every progress update and issue comment.
 
 It's a small Python script (standard library only) packaged as a Docker
 container, so it runs anywhere: a VPS, a home server or NAS, a Raspberry Pi,
@@ -125,7 +126,7 @@ Bot:  EMGS visa status for passport …4567 (IN):
 
       Status: Pending Submission of Dependant Passport (45%)
       ...
-      [🔄 Check again]
+      [🔄 Check again] [📜 History]
 ```
 
 **`/status`, in one line**, for people who know what to send:
@@ -138,6 +139,11 @@ Bot:  EMGS visa status for passport …4567 (IN):
 Every result has a **🔄 Check again** button: tapping it looks the status up
 again and updates the same message, with the time it was checked.
 
+Next to it, **📜 History** replies with everything EMGS shows for the
+application, newest first: each row of the progress table (date, status and
+remark) and every entry of each open issue, with its comment. It's looked up
+fresh from the site, so it counts toward the 30-second wait like any lookup.
+
 - **In a private chat** with the bot, the `/status` can be left out:
   `A1234567 IN` is enough. `/start` or `/help` shows how to use it, and
   `/cancel` stops a `/track` in progress (one left for 10 minutes is dropped).
@@ -149,7 +155,7 @@ again and updates the same message, with the time it was checked.
 - The country can be the two-letter code or the name as EMGS spells it
   (`India`, `Nigeria`; the start of a name works if it matches only one).
 - Lookups aren't saved or logged and don't change what the watcher tracks
-  (the Check again button carries the passport in the message's button data,
+  (the Check again and History buttons carry the passport in the message's button data,
   which only the bot can read). To
   go easy on the EMGS site, a chat can look up once every 30 seconds, and the
   bot and the watcher never query the site at the same time.
@@ -269,6 +275,7 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    ```
    python3 /app/emgs_status_watch.py --test-notify   # a test message per topic
    python3 /app/emgs_status_watch.py --show          # current status summaries
+   python3 /app/emgs_status_watch.py --show --history  # every update and comment
    ```
 
 **Later**
