@@ -12,7 +12,12 @@ import sys
 # The package sits in src/ in the repository, and next to this file in the image.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
-from emgs_watch.cli import run  # noqa: E402
+try:
+    from emgs_watch.cli import run
+except ModuleNotFoundError as e:
+    if e.name != "emgs_watch":
+        raise
+    sys.exit("The emgs_watch package wasn't found next to this file or in src/: copy the whole repository.")
 
 if __name__ == "__main__":
     run()

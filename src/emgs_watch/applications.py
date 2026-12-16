@@ -63,7 +63,9 @@ def load_applications():
         pp = env("EMGS_PASSPORT")
         nat = env("EMGS_NATIONALITY")
         if not (pp and nat):
-            raise ConfigError("Set EMGS_APPLICATIONS (or EMGS_PASSPORT and EMGS_NATIONALITY) first; see .env.example.")
+            raise ConfigError(
+                "Set EMGS_APPLICATIONS (or EMGS_PASSPORT and EMGS_NATIONALITY) first; see .env.example or the README."
+            )
         raw = f"{pp}:{nat}"
     apps, seen = [], set()  # seen: passport+nationality pairs, to drop repeats
     for n, entry in enumerate((e.strip() for e in re.split(r"[,;\n]", raw)), 1):

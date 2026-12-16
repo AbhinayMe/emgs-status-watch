@@ -44,7 +44,8 @@ def no_network(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_waiting(monkeypatch):
-    """The watcher pauses between applications; tests don't."""
+    """The watcher pauses between applications; tests don't. This patches the
+    shared time module, so no sleep anywhere waits during a test."""
     from emgs_watch import watcher
 
     monkeypatch.setattr(watcher.time, "sleep", lambda seconds: None)

@@ -93,3 +93,39 @@ def test_entry_points(command):
     out = subprocess.run(command, capture_output=True, text=True, env=env, check=True).stdout
     for flag in ("--loop", "--show", "--history", "--bot", "--env-file", "--telegram-ids", "--test-notify"):
         assert flag in out
+
+
+def test_sigterm_stops_cleanly():
+    """Docker stops the container with SIGTERM: it must exit 0 at once, not be killed."""
+    import signal
+    import time
+
+    code = (
+        "import sys, time\n"
+        "from emgs_watch import cli\n"
+        "cli.main = lambda: (print('ready', flush=True), time.sleep(30))\n"
+        "cli.run()\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("EMGS_", "TELEGRAM_", "NTFY_"))}
+    env["PYTHONPATH"] = str(ROOT / "src")
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env=env)
+    assert proc.stdout.readline() == "ready\n"
+    started = time.monotonic()
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=10) == 0
+    assert time.monotonic() - started < 5
+    assert proc.stdout.read() == "Stopping.\n"
+
+
+def test_exit_codes(monkeypatch):
+    def fails(error):
+        def main():
+            raise error
+
+        return main
+
+    for error, code in ((RuntimeError("down"), 1), (OSError("disk"), 1), (KeyboardInterrupt(), 130)):
+        monkeypatch.setattr(cli, "main", fails(error))
+        with pytest.raises(SystemExit) as e:
+            cli.run()
+        assert e.value.code == code
