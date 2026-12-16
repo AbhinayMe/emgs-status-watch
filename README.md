@@ -10,6 +10,9 @@ often as you choose (every hour by default) and keeps you posted on Telegram
 - **After that, it posts only when something changes.**
 - If checks keep failing for 6 hours, it sends one warning, so it can't stop
   working without you knowing.
+- Optionally, the same Telegram bot can **answer lookups**: anyone sends it a
+  passport number and country, and it replies with that application's current
+  status. See [Status lookup bot](#status-lookup-bot-optional).
 
 Alerts name each passport by its label and the end of its number, e.g.
 `Bob (…4321)`, never the full number. Each alert holds only what matters:
@@ -46,7 +49,7 @@ All settings are environment variables (see `.env.example`):
 
 | Variable | Example | Notes |
 |---|---|---|
-| `EMGS_APPLICATIONS` | `Alice=A1234567:IN, Bob=B7654321:IN#42` | **required**: one or more `label=PASSPORT:NATIONALITY#topic`, comma-separated |
+| `EMGS_APPLICATIONS` | `Alice=A1234567:IN, Bob=B7654321:IN#42` | **required** (unless only the lookup bot runs): one or more `label=PASSPORT:NATIONALITY#topic`, comma-separated |
 | `TELEGRAM_BOT_TOKEN` | `123456:ABC…` | from @BotFather |
 | `TELEGRAM_CHAT_ID` | `-1001234567890` | your chat with the bot, or a group |
 | `TELEGRAM_TOPIC_ID` | `7` | optional default topic (also gets failure warnings) |
@@ -54,6 +57,8 @@ All settings are environment variables (see `.env.example`):
 | `EMGS_CHECK_INTERVAL` | `30m` | how often to check: `15m`, `30m`, `1h`, `6h`, `1d`… Default `1h`, minimum `10m` |
 | `EMGS_FAIL_ALERT_AFTER` | `6h` | warn once if checks keep failing this long; `0` = never |
 | `EMGS_STARTUP_MESSAGE` | `true` | `true`: post current statuses when the watcher starts; `false`: change alerts only |
+| `EMGS_BOT` | `false` | `true`: the bot also answers status lookups (see [Status lookup bot](#status-lookup-bot-optional)) |
+| `EMGS_BOT_CHATS` | `123456789, -1001234567890` | optional: the only chat IDs the bot answers; empty = anyone |
 
 In each application entry:
 - **label** (optional): a name for the alerts.
@@ -101,6 +106,43 @@ people. Please don't go below the 10-minute minimum: it's a public government si
    Use the chat ID for `TELEGRAM_CHAT_ID`. For one shared topic, put its ID in
    `TELEGRAM_TOPIC_ID`; for a topic per person, add each ID to its passport as
    `#42`. A topic's ID is also the last number in a link to any message in it.
+
+### Status lookup bot (optional)
+
+Set `EMGS_BOT=true` and the bot also answers people who message it. They send a
+passport number and a country, and it replies with that application's current
+status, in the same short form as the alerts:
+
+```
+/status A1234567 IN
+/status A1234567 India
+```
+
+```
+EMGS visa status for passport …4567 (IN):
+
+Status: Pending Submission of Dependant Passport (45%)
+...
+```
+
+- **In a private chat** with the bot, the `/status` can be left out:
+  `A1234567 IN` is enough. `/start` or `/help` shows how to use it.
+- **In a group**, it answers only `/status` commands (`/status@YourBotName …`),
+  in the same topic, so ordinary chat is ignored. Everyone in the group sees
+  the passport number that was typed, so a private chat is better for that.
+- The country can be the two-letter code or the name as EMGS spells it
+  (`India`, `Nigeria`; the start of a name works if it matches only one).
+- Lookups aren't saved or logged and don't change what the watcher tracks. To
+  go easy on the EMGS site, a chat can look up once every 30 seconds, and the
+  bot and the watcher never query the site at the same time.
+- By default **anyone** who finds the bot can use it. To keep it to yourself
+  or a group, list the chat IDs in `EMGS_BOT_CHATS` (from `--telegram-ids`;
+  your private chat's ID is your own user ID).
+- With `EMGS_BOT=true` and `EMGS_APPLICATIONS` empty, only the bot runs.
+  `python3 emgs_status_watch.py --bot` also runs just the bot.
+- While the bot is running it reads the bot's messages itself, so
+  `--telegram-ids` (and the `getUpdates` link above) may show nothing or
+  fail with `Conflict`. Find the IDs with the bot off, or note them first.
 
 ## 3. Run it
 
@@ -157,7 +199,7 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    **Private Repository (GitHub App)** instead.
 3. Under **Build configuration**, Coolify's **Smart Scan** should find:
    - **Docker Compose selected**: found `docker-compose.yml` in the base directory.
-   - **.env.example**: 8 variables, imported when you continue.
+   - **.env.example**: 10 variables, imported when you continue.
 
    Check the fields below it: **Branch** `main`, **Build pack** `Docker Compose`,
    **Docker Compose File** `docker-compose.yml`, **Base directory** `/`,
@@ -179,8 +221,10 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    | `EMGS_CHECK_INTERVAL` | `1h` |
    | `EMGS_FAIL_ALERT_AFTER` | `6h` |
    | `EMGS_STARTUP_MESSAGE` | `true` (post current statuses when it starts), or `false` |
+   | `EMGS_BOT` | `true` to also answer status lookups (see [Status lookup bot](#status-lookup-bot-optional)), or `false` |
+   | `EMGS_BOT_CHATS` | empty (anyone can use the bot), or the chat IDs allowed to |
 
-   Click **Import 8 Variables**, then **Continue**. Leave the domain empty: this
+   Click **Import 10 Variables**, then **Continue**. Leave the domain empty: this
    is a background worker, not a website.
 
 5. Recommended: in the resource's **Environment Variables**, open
@@ -201,7 +245,9 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    ...
    ```
    Each application's current status is also posted to your Telegram topic.
-8. Optional: open **Terminal**, pick the `emgs-watch` container, and run
+8. If you turned the bot on, send it `/status` with a passport and country in
+   a private chat; the log shows `Bot: answering status lookups …` at startup.
+9. Optional: open **Terminal**, pick the `emgs-watch` container, and run
    ```
    python3 /app/emgs_status_watch.py --test-notify   # a test message per topic
    python3 /app/emgs_status_watch.py --show          # current status summaries

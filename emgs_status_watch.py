@@ -27,6 +27,12 @@ Startup message:
                           when the watcher starts (deploy, redeploy, restart).
                           true (default) or false, for change alerts only.
 
+Lookup bot (people send a passport number and country, the bot replies with the status):
+  EMGS_BOT            true to run the bot alongside the watcher in --loop mode
+                      (default false). With no applications set, only the bot runs.
+  EMGS_BOT_CHATS      Optional: the chat IDs the bot answers, comma-separated.
+                      Empty: it answers anyone who messages it.
+
 How often:
   EMGS_CHECK_INTERVAL     Time between checks in --loop mode, e.g. 15m, 30m, 1h,
                           6h, 1d (a plain number means minutes). Default: 1h.
@@ -45,6 +51,7 @@ Usage:
   python3 emgs_status_watch.py --show          print each current status
   python3 emgs_status_watch.py --telegram-ids  list chats and topics your bot has seen
   python3 emgs_status_watch.py --test-notify   send a test alert to every channel
+  python3 emgs_status_watch.py --bot           only run the lookup bot
   Add --env-file .env to any of these to read settings from a .env file.
 
 Each check submits the public "Track My Application" form, which includes
@@ -70,6 +77,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -206,6 +214,10 @@ class Application:
 
 ENTRY = re.compile(r"^(?:(?P<label>[^=:#]+?)\s*=\s*)?(?P<pp>[A-Za-z0-9]{5,16})\s*:\s*"
                    r"(?P<nat>[A-Za-z]{2})\s*(?:#\s*(?P<topic>\d+))?$")
+
+
+def has_applications():
+    return bool(env("EMGS_APPLICATIONS") or env("EMGS_PASSPORT"))
 
 
 def load_applications():
@@ -415,7 +427,16 @@ def summarize(text):
     return "\n".join(out)
 
 
+# One EMGS lookup at a time, so the watcher and the bot never hit the site at once.
+SITE_LOCK = threading.Lock()
+
+
 def check_status(app, raw=False):
+    with SITE_LOCK:
+        return _check_status(app, raw)
+
+
+def _check_status(app, raw=False):
     opener = http_opener()
     page, form_key = get_form_page(opener)  # also sets the session cookie
     codes = nationalities(page)
@@ -458,7 +479,7 @@ def check_alert_settings():
                           "Run with --telegram-ids to find it.")
 
 
-def telegram_call(method, params):
+def telegram_call(method, params, timeout=30):
     """Calls the Bot API. Errors never include the URL, which holds the token."""
     token = env("TELEGRAM_BOT_TOKEN")
     if not token:
@@ -467,7 +488,7 @@ def telegram_call(method, params):
         f"{TELEGRAM_API}/bot{token}/{method}",
         data=json.dumps(params).encode(), headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             reply = json.load(resp)
     except urllib.error.HTTPError as e:
         try:
@@ -613,6 +634,185 @@ def save_state(path, state):
     os.replace(tmp, path)
 
 
+# ---------------------------------------------------------------- the lookup bot
+
+BOT_COOLDOWN = 30        # seconds a chat waits between lookups, to go easy on the site
+BOT_STALE = 10 * 60      # messages older than this (sent while it was down) are skipped
+BOT_HELP = (
+    "Send me a passport number and its country, and I'll reply with the "
+    "application's current EMGS visa status.\n\n"
+    "For example:\n"
+    "/status A1234567 IN\n"
+    "/status A1234567 India\n\n"
+    "In a private chat with me you can leave out /status. The country can be "
+    "the two-letter code or the country's name. Your passport number is used "
+    "only for this lookup: it isn't saved or logged.")
+LOOKUP = re.compile(r"^(?P<pp>[A-Za-z0-9]{5,16})\s*[:\s,]\s*(?P<nat>[A-Za-z][A-Za-z .'()-]*)$")
+
+
+def bot_enabled():
+    value = env("EMGS_BOT", "false").lower()
+    if value not in ("true", "false"):
+        raise ConfigError(f"EMGS_BOT must be true or false; got {value!r}.")
+    return value == "true"
+
+
+def bot_allowed_chats():
+    """Chat IDs the bot answers; an empty set means anyone."""
+    raw = env("EMGS_BOT_CHATS")
+    chats = set()
+    for part in re.split(r"[,\s]+", raw):
+        if not part:
+            continue
+        if not re.fullmatch(r"-?\d+", part):
+            raise ConfigError(f"EMGS_BOT_CHATS must be chat IDs (numbers) separated by commas; "
+                              f"got {part!r}. Run with --telegram-ids to find them.")
+        chats.add(int(part))
+    return chats
+
+
+class Countries:
+    """The site's nationality codes and names, fetched when first needed and
+    refreshed daily, so people can type "India" as well as "IN"."""
+
+    def __init__(self):
+        self.codes, self.fetched = {}, 0.0
+
+    def resolve(self, text):
+        """A two-letter code for what was typed, or None if it matches nothing."""
+        if time.monotonic() - self.fetched > 86400 or not self.codes:
+            with SITE_LOCK:
+                page, _ = get_form_page(http_opener())
+            self.codes, self.fetched = nationalities(page), time.monotonic()
+        text = re.sub(r"\s+", " ", text).strip()
+        if text.upper() in self.codes:
+            return text.upper()
+        by_name = {name.lower(): code for code, name in self.codes.items()}
+        if text.lower() in by_name:
+            return by_name[text.lower()]
+        starts = [code for name, code in by_name.items() if name.startswith(text.lower())]
+        return starts[0] if len(starts) == 1 else None
+
+
+def bot_answer(text, countries):
+    """The reply to a lookup request (the words after /status, or a private message)."""
+    m = LOOKUP.match(text.strip())
+    if not m:
+        return ("I need a passport number and a country, e.g.\n/status A1234567 IN\n\n"
+                "Send /help for more.")
+    try:
+        code = countries.resolve(m["nat"])
+    except Exception as e:
+        print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't load the country list: {e}",
+              file=sys.stderr, flush=True)
+        return "I couldn't reach the EMGS site just now. Please try again in a few minutes."
+    if not code:
+        return (f"I don't know the country {m['nat'].strip()!r}. Use its two-letter code "
+                "(e.g. IN for India, NG for Nigeria) or its full name as EMGS spells it.")
+    app = Application(m["pp"].upper(), code)
+    try:
+        summary = check_status(app)
+    except Exception as e:
+        print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: lookup failed: {e}", file=sys.stderr, flush=True)
+        return "I couldn't get the status from the EMGS site just now. Please try again in a few minutes."
+    if summary == NO_RECORD:
+        return (f"EMGS has no record for passport {app.tail} ({code}). Check the number and the "
+                "country; a new application can take a few days to show up.")
+    return f"EMGS visa status for passport {app.tail} ({code}):\n\n{summary}"
+
+
+def bot_reply(msg, text):
+    params = {"chat_id": msg["chat"]["id"], "text": text[:4000],
+              "disable_web_page_preview": True,
+              "reply_parameters": {"message_id": msg["message_id"],
+                                   "allow_sending_without_reply": True}}
+    if msg.get("is_topic_message") and msg.get("message_thread_id"):
+        params["message_thread_id"] = msg["message_thread_id"]
+    telegram_call("sendMessage", params)
+
+
+def bot_handle(msg, countries, last_lookup, allowed):
+    """Answers one incoming message, if it's for the bot."""
+    chat = msg.get("chat") or {}
+    text = (msg.get("text") or "").strip()
+    if not chat or not text or (msg.get("from") or {}).get("is_bot"):
+        return
+    private = chat.get("type") == "private"
+    command, _, rest = text.partition(" ") if text.startswith("/") else ("", "", text)
+    command = command.split("@")[0].lower()
+    if command not in ("", "/start", "/help", "/status") or (not command and not private):
+        return  # in groups, only answer the bot's own commands
+    if allowed and chat["id"] not in allowed:
+        if private or command:
+            bot_reply(msg, "Sorry, this bot only answers in the chats it's set up for.")
+        return
+    if command in ("/start", "/help") or (command == "/status" and not rest.strip()):
+        bot_reply(msg, BOT_HELP)
+        return
+    if not LOOKUP.match(rest.strip()):
+        bot_reply(msg, bot_answer(rest, countries))  # explains the format; no site lookup
+        return
+    wait = BOT_COOLDOWN - (time.monotonic() - last_lookup.get(chat["id"], -BOT_COOLDOWN))
+    if wait > 0:
+        bot_reply(msg, f"One lookup at a time, please: try again in {int(wait) + 1} seconds.")
+        return
+    last_lookup[chat["id"]] = time.monotonic()
+    bot_reply(msg, bot_answer(rest, countries))
+
+
+def run_bot():
+    """Answers lookups sent to the bot, forever. Runs on its own thread in --loop
+    mode (with EMGS_BOT=true), or on its own with --bot."""
+    allowed = bot_allowed_chats()
+    countries, last_lookup, offset, failures = Countries(), {}, None, 0
+    try:
+        telegram_call("setMyCommands", {"commands": [
+            {"command": "status", "description": "Check a status: /status PASSPORT COUNTRY"},
+            {"command": "help", "description": "How to use this bot"}]})
+    except Exception as e:
+        print(f"(couldn't set the bot's command menu: {e})", file=sys.stderr, flush=True)
+    print("Bot: answering status lookups"
+          + (f" in {len(allowed)} chat(s)" if allowed else " from anyone"), flush=True)
+    while True:
+        try:
+            params = {"timeout": 50, "allowed_updates": ["message"]}
+            if offset is not None:
+                params["offset"] = offset
+            updates = telegram_call("getUpdates", params, timeout=60)
+            failures = 0
+        except Exception as e:
+            failures += 1
+            # Another copy polling (e.g. --telegram-ids) or a network blip: back off and retry.
+            print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't get messages: {e}",
+                  file=sys.stderr, flush=True)
+            time.sleep(min(300, 5 * 2 ** min(failures, 6)))
+            continue
+        for u in updates:
+            offset = u["update_id"] + 1
+            msg = u.get("message") or {}
+            if time.time() - msg.get("date", 0) > BOT_STALE:
+                continue
+            try:
+                bot_handle(msg, countries, last_lookup, allowed)
+            except Exception as e:  # never let one message stop the bot
+                print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't answer a message: {e}",
+                      file=sys.stderr, flush=True)
+
+
+def run_bot_forever():
+    while True:
+        try:
+            run_bot()
+        except Exception as e:
+            print(f"bot stopped: {type(e).__name__}: {e}; restarting in a minute",
+                  file=sys.stderr, flush=True)
+            time.sleep(60)
+
+
+def start_bot_thread():
+    threading.Thread(target=run_bot_forever, name="bot", daemon=True).start()
+
+
 # ---------------------------------------------------------------- main logic
 
 def startup_message_enabled():
@@ -721,6 +921,9 @@ def main():
                     help="list the chat and topic IDs your Telegram bot has seen, and exit")
     ap.add_argument("--test-notify", action="store_true",
                     help="send a test alert to every configured channel, and exit")
+    ap.add_argument("--bot", action="store_true",
+                    help="only run the Telegram lookup bot (no watching); "
+                         "--loop with EMGS_BOT=true runs both")
     ap.add_argument("--env-file", metavar="PATH",
                     help="read settings from a .env file (quoted or not); "
                          "settings already in the environment win")
@@ -744,6 +947,14 @@ def main():
         return 0
 
     try:
+        if args.bot or (args.loop and bot_enabled() and not has_applications()):
+            if not telegram_enabled():
+                raise ConfigError("The bot needs TELEGRAM_BOT_TOKEN.")
+            bot_allowed_chats()  # report bad values now
+            if not args.bot:
+                print("No applications to watch (EMGS_APPLICATIONS is empty), "
+                      "so only the bot is running.", flush=True)
+            return run_bot_forever()
         apps = load_applications()
         check_alert_settings()
         state_file = os.path.expanduser(env("EMGS_STATE_FILE", "~/.emgs_status_state.json"))
@@ -773,6 +984,9 @@ def main():
         interval = check_interval() if args.loop else None
         fail_alert_after()  # report bad values now, not hours later
         startup_message_enabled()
+        bot = args.loop and bot_enabled()
+        if bot:
+            bot_allowed_chats()
         print(f"Watching {len(apps)} application(s): {', '.join(a.name for a in apps)}"
               + (f", checking every {describe(interval)}" if interval else ""), flush=True)
         if not (telegram_enabled() or ntfy_enabled()):
@@ -784,6 +998,8 @@ def main():
     except ConfigError as e:
         print(e, file=sys.stderr)
         return 2
+    if bot:
+        start_bot_thread()
     return watch_forever(apps, state_file, interval)
 
 
