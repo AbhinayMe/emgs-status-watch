@@ -388,9 +388,10 @@ class Bot:
                 raise
 
 
-def run_bot():
+def run_bot(stop=None):
     """Answers lookups sent to the bot, forever. Runs on its own thread in --loop
-    mode (with EMGS_BOT=true), or on its own with --bot."""
+    mode (with EMGS_BOT=true), or on its own with --bot. stop: a threading.Event
+    that ends the loop after the current batch of updates (the tests use it)."""
     bot = Bot(bot_allowed_chats())
     offset, failures = None, 0
     try:
@@ -410,7 +411,7 @@ def run_bot():
         "Bot: answering status lookups" + (f" in {len(bot.allowed)} chat(s)" if bot.allowed else " from anyone"),
         flush=True,
     )
-    while True:
+    while stop is None or not stop.is_set():
         try:
             params = {"timeout": 50, "allowed_updates": ["message", "callback_query"]}
             if offset is not None:
