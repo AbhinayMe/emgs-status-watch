@@ -108,3 +108,17 @@ def test_telegram_messages_fit():
     assert len(layout.render_html(parser.summarize(text), layout.app_heading(app))) < 4096
     for message in layout.history_html(parser.history_parts(text), layout.app_heading(app, "📜")):
         assert len(message) < 4096
+
+
+def test_application_details_from_a_real_page():
+    """The Application details button reads the summary block; on the real page the
+    labels and values sit in the same list item."""
+    details = parser.details(real("in_progress", "A1234567"))
+    assert details["fields"] == [
+        ("Full Name", "JANE DOE"),
+        ("Travel Document Number", "…4567"),
+        ("Application Number", "700000001"),
+        ("Application Type", "Social Visit Pass"),
+    ]
+    assert details["summary"] == parser.summarize(real("in_progress", "A1234567"))
+    assert parser.details(real("no_record", "A0000000")) is None

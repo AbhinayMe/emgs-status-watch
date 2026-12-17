@@ -78,3 +78,22 @@ def test_history_as_plain_text():
         " • 20/12/2026: Approval Letter Issued",
         "   Your eVAL has been issued.",
     ]
+
+
+def test_details_keep_the_summary_fields_but_never_the_passport():
+    d = parser.details(page_text("result_issue"))
+    assert d["fields"] == [
+        ("Full Name", "JANE DOE"),
+        ("Travel Document Number", "…4567"),
+        ("Application Number", "700000001"),
+        ("Application Type", "Student Pass"),
+    ]
+    assert d["summary"] == parser.summarize(page_text("result_issue"))
+    assert "A1234567" not in str(d)
+    assert parser.details(page_text("result_approved", "B7654321"))["fields"] == [
+        ("Full Name", "JOHN ROE"),
+        ("Travel Document Number", "…4321"),
+    ]
+    assert parser.details(page_text("no_record")) is None
+    with pytest.raises(RuntimeError):
+        parser.details(page_text("maintenance"))

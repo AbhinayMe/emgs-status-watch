@@ -29,6 +29,14 @@ def test_notify_sends_html_to_the_topic(tg, monkeypatch, capsys):
     assert "=== Title (" in capsys.readouterr().out
 
 
+def test_notify_keeps_buttons_on_the_plain_fallback(tg, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100")
+    tg.fail_html = True
+    buttons = {"inline_keyboard": [[{"text": "x", "callback_data": "y"}]]}
+    alerts.notify("Title", "message", html="<b>x", markup=buttons)
+    assert [p["reply_markup"] for p in tg.sent()] == [buttons, buttons]
+
+
 def test_notify_falls_back_to_plain_text(tg, monkeypatch):
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100")
     tg.fail_html = True

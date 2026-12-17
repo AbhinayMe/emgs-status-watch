@@ -136,6 +136,26 @@ def app_heading(app, icon=""):
     return f"{lead}<b>{who}</b> · <code>{escape(app.tail)}</code> {flag(app.nationality)}"
 
 
+def details_html(d, heading):
+    """parser.details() as Telegram HTML: the page's own fields (name, masked travel
+    document number, application number and type...), then the status at a glance."""
+    out = [heading, "", "🪪 <b>Application details</b>"]
+    for label, value in d["fields"]:
+        shown = f"<code>{escape(value)}</code>" if re.search(r"\d", value) else escape(value)
+        out.append(f"{escape(label)}: {shown}")
+    p = parse_summary(d["summary"])
+    if p["status"]:
+        out += ["", f"{status_icon(p)} <b>{escape(p['status'])}</b>"]
+        if p["percent"]:
+            out.append(f"{progress_bar(p['percent'])}  {p['percent']}%")
+        open_issues = [i["name"] for i in p["issues"] if i["state"].lower() == "open"]
+        if open_issues:
+            out.append("📌 Open issues: " + ", ".join(escape(n) for n in open_issues))
+        if p["latest"]:
+            out.append(f"🗓 Last updated {escape(p['latest'][0])}")
+    return "\n".join(out)
+
+
 HISTORY_MESSAGES = 3  # the most messages one History tap sends
 
 

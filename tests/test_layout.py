@@ -122,3 +122,18 @@ def test_history_html_stops_after_the_most_messages():
     shown = sum(m.count("• ") for m in messages)
     assert f"…and {30 - shown} older entries not shown here" in messages[-1]
     assert messages[-1].endswith(layout.FORM_URL)
+
+
+def test_details_html():
+    d = parser.details(page_text("result_issue"))
+    text = layout.details_html(d, layout.app_heading(Application("A1234567", "IN", "Alice")))
+    assert text.split("\n")[2:8] == [
+        "🪪 <b>Application details</b>",
+        "Full Name: JANE DOE",
+        "Travel Document Number: <code>…4567</code>",
+        "Application Number: <code>700000001</code>",
+        "Application Type: Student Pass",
+        "",
+    ]
+    assert "📌 Open issues: Marriage Certificate" in text and "🗓 Last updated 11/12/2026" in text
+    assert "A1234567" not in text

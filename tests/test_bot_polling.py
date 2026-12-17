@@ -58,7 +58,7 @@ def sleeps(monkeypatch):
 def run(monkeypatch, api):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
     monkeypatch.setattr(telegram, "telegram_call", api)
-    botmod.run_bot(api.stop)
+    botmod.run_bot(stop=api.stop)
 
 
 def test_sets_the_command_menu_then_polls(monkeypatch, capsys):
@@ -66,7 +66,7 @@ def test_sets_the_command_menu_then_polls(monkeypatch, capsys):
     run(monkeypatch, api)
     method, params = api.calls[0]
     assert method == "setMyCommands"
-    assert [c["command"] for c in params["commands"]] == ["track", "status", "help"]
+    assert [c["command"] for c in params["commands"]] == ["track", "status", "country_code", "country_list", "help"]
     assert api.polls()[0] == {"timeout": 50, "allowed_updates": ["message", "callback_query"]}
     assert "Bot: answering status lookups from anyone" in capsys.readouterr().out
 
@@ -140,7 +140,7 @@ def test_a_failed_command_menu_doesnt_stop_it(monkeypatch, capsys):
 
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
     monkeypatch.setattr(telegram, "telegram_call", menu_fails)
-    botmod.run_bot(api.stop)
+    botmod.run_bot(stop=api.stop)
     assert api.sent() == [botmod.BOT_HELP]
     assert "couldn't set the bot's command menu" in capsys.readouterr().err
 
@@ -151,7 +151,7 @@ def test_run_bot_forever_restarts_after_a_crash(monkeypatch, sleeps, capsys):
 
     runs = []
 
-    def run_bot():
+    def run_bot(watched=None):
         runs.append(1)
         if len(runs) == 1:
             raise RuntimeError("bad settings")

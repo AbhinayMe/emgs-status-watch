@@ -4,7 +4,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import alerts, client
+from . import alerts, bot, client
 from .config import ConfigError, describe, env, fail_alert_after, startup_message_enabled
 from .layout import app_heading, render_html, what_changed
 from .storage import STATE_FORMAT, load_secret, load_state, save_state
@@ -12,14 +12,16 @@ from .storage import STATE_FORMAT, load_secret, load_state, save_state
 PAUSE = 5  # seconds between applications, to go easy on the site
 
 
-def run_round(apps, state_file, announce=None, every=None):
+def run_round(apps, state_file, announce=None, every=None, buttons=False):
     """Checks every application once. Returns True if every check worked.
 
     announce: applications whose current status should be posted even if it
     hasn't changed (the startup message); each is removed once posted, so one
     that fails now is posted after its next successful check. An application's
     very first check is always posted too, unless startup messages are off.
-    every: the check interval, mentioned in those messages."""
+    every: the check interval, mentioned in those messages.
+    buttons: put the bot's result buttons (Check again, History, details) under the Telegram messages;
+    only when the bot is running, since it's what answers them."""
     announce = set() if announce is None else announce
     state = load_state(state_file)
     secret = load_secret(state_file)
@@ -39,6 +41,7 @@ def run_round(apps, state_file, announce=None, every=None):
         now = datetime.now()
         entry = state["apps"].setdefault(keys[app], {"status": None, "failures": 0})
         entry["label"] = app.label  # makes the state file readable; never the passport
+        markup = bot.watched_buttons(keys[app]) if buttons else None
         try:
             text = client.check_status(app)
         except ConfigError:
@@ -92,6 +95,7 @@ def run_round(apps, state_file, announce=None, every=None):
                     + "<b>What changed</b>\n"
                     + "\n".join(f"• {x}" for x in marked),
                 ),
+                markup=markup,
             )
         elif not migrated:
             print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: no change", flush=True)
@@ -105,6 +109,7 @@ def run_round(apps, state_file, announce=None, every=None):
                 f"{text}\n\nWatching for changes{pace}. You'll get a message here when anything changes.",
                 app.telegram_topic,
                 html=render_html(text, app_heading(app), f"<i>{often}. You'll hear here when anything changes.</i>"),
+                markup=markup,
             )
         announce.discard(app)
         save_state(state_file, state)  # save as we go, so a crash loses nothing
@@ -122,7 +127,7 @@ def run_round(apps, state_file, announce=None, every=None):
     return all_ok
 
 
-def watch_forever(apps, state_file, interval):
+def watch_forever(apps, state_file, interval, buttons=False):
     """The --loop mode. It never exits on its own: if it did, Docker would restart it
     and each restart would check the site again, however short the interval."""
     warned = False  # told the user about an unexpected error since the last good round
@@ -132,7 +137,7 @@ def watch_forever(apps, state_file, interval):
     while True:
         started = time.monotonic()
         try:
-            run_round(apps, state_file, announce, interval)
+            run_round(apps, state_file, announce, interval, buttons)
             warned = False
         except ConfigError as e:
             # Retrying won't help, so say so once and wait to be fixed and restarted.

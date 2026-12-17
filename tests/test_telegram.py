@@ -78,9 +78,11 @@ def test_send_telegram_falls_back_to_plain_text(api):
         return 200, {"ok": True, "result": {}}
 
     api.reply = refuse_html
-    telegram.send_telegram("<b>x", html=True, fallback="plain words")
+    buttons = {"inline_keyboard": [[{"text": "🔄 Check again", "callback_data": "wagain:abc"}]]}
+    telegram.send_telegram("<b>x", html=True, fallback="plain words", markup=buttons)
     assert len(api.requests) == 2
     assert api.json()["text"] == "plain words" and "parse_mode" not in api.json()
+    assert api.json()["reply_markup"] == buttons  # the buttons survive the fallback
 
 
 def test_other_errors_are_not_retried_as_plain_text(api):

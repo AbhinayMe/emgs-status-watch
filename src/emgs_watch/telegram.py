@@ -37,9 +37,10 @@ def telegram_call(method, params, timeout=30):
     return reply["result"]
 
 
-def send_telegram(text, topic="", html=False, fallback=None):
+def send_telegram(text, topic="", html=False, fallback=None, markup=None):
     """Sends a message; with html=True, text is Telegram HTML. If Telegram can't
-    read the HTML, fallback (plain text) is sent instead, so no alert is lost."""
+    read the HTML, fallback (plain text) is sent instead, so no alert is lost.
+    markup: buttons under the message (a reply_markup), kept on the fallback too."""
     chat_id = env("TELEGRAM_CHAT_ID")
     if not chat_id:
         raise RuntimeError("TELEGRAM_CHAT_ID isn't set (run with --telegram-ids)")
@@ -48,6 +49,8 @@ def send_telegram(text, topic="", html=False, fallback=None):
         params["message_thread_id"] = int(topic)
     if html:
         params["parse_mode"] = "HTML"
+    if markup:
+        params["reply_markup"] = markup
     try:
         telegram_call("sendMessage", params)
     except RuntimeError as e:
