@@ -177,6 +177,12 @@ group, everyone in it can read the reply, name and application number included.
   passport number that was typed, so a private chat is better for that.
 - The country can be the two-letter code or the name as EMGS spells it
   (`India`, `Nigeria`; the start of a name works if it matches only one).
+- **Country codes:** `/country_code India` replies with the code EMGS uses
+  (`IN`); part of a name lists every match (`/country_code ni` gives Niger
+  `NE` and Nigeria `NG`). `/country_list` lists every country on the EMGS form
+  with its code, A to Z, over a few messages if it's long. Both work in private
+  chats and groups, and don't count toward the 30-second wait (the list is
+  fetched from the site once a day).
 - Lookups aren't saved or logged and don't change what the watcher tracks
   (the result buttons carry the passport in the message's button data,
   which only the bot can read). To

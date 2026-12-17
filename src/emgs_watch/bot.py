@@ -21,11 +21,14 @@ BOT_HELP = (
     "/track: I'll ask for the passport number, then the country.\n"
     "/status A1234567 IN: the same in one line (the country can also be its name, "
     "e.g. India). In a private chat you can leave out /status.\n"
-    "/cancel: stop a /track you've started.\n\n"
+    "/cancel: stop a /track you've started.\n"
+    "/country_code India: the two-letter code EMGS uses for a country.\n"
+    "/country_list: every country with its code.\n\n"
     "Each result has a Check again button, a History button for every update "
     "and comment EMGS shows, and an Application details button (name, application "
     "number and type). Passport numbers aren't saved or logged."
 )
+COMMANDS = ("", "/start", "/help", "/status", "/track", "/cancel", "/country_code", "/country_list")
 LOOKUP = re.compile(r"^(?P<pp>[A-Za-z0-9]{5,16})\s*[:\s,]\s*(?P<nat>[A-Za-z][A-Za-z .'()-]*)$")
 
 
@@ -85,9 +88,71 @@ def resolve_country(countries, text):
     if not code:
         return None, (
             f"I don't know the country {escape(repr(text.strip()))}. Use its two-letter code "
-            "(e.g. IN for India, NG for Nigeria) or its full name as EMGS spells it."
+            "(e.g. IN for India, NG for Nigeria) or its full name as EMGS spells it. "
+            "/country_list shows them all."
         )
     return code, None
+
+
+COUNTRY_UNAVAILABLE = "I couldn't load the country list from the EMGS site just now. Please try again in a few minutes."
+COUNTRY_MATCHES = 15  # the most matches /country_code lists
+
+
+def country_names(countries):
+    """The site's code -> name, or None if it can't be loaded."""
+    try:
+        return countries.names()
+    except Exception as e:
+        print(
+            f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't load the country list: {e}", file=sys.stderr, flush=True
+        )
+        return None
+
+
+def country_line(code, name):
+    return f"{flag(code)} <code>{code}</code> · {escape(name.title())}"
+
+
+def country_code_reply(countries, text):
+    """The reply to /country_code NAME: every country whose name (or code) matches,
+    as Telegram HTML."""
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return "Send a country's name after the command, e.g.\n/country_code India\n\nOr /country_list for all of them."
+    names = country_names(countries)
+    if names is None:
+        return COUNTRY_UNAVAILABLE
+    wanted = text.lower()
+    exact = [c for c, n in names.items() if n.lower() == wanted or c.lower() == wanted]
+    starts = [c for c, n in names.items() if n.lower().startswith(wanted)]
+    within = [c for c, n in names.items() if wanted in n.lower() and c not in starts]
+    found = exact or sorted(starts, key=names.get) + sorted(within, key=names.get)
+    if not found:
+        return (
+            f"No country on the EMGS form matches {escape(repr(text))}. "
+            "Send /country_list to see every country with its code."
+        )
+    lines = [country_line(c, names[c]) for c in found[:COUNTRY_MATCHES]]
+    if len(found) > COUNTRY_MATCHES:
+        lines.append(f"<i>…and {len(found) - COUNTRY_MATCHES} more. Type more of the name to narrow it down.</i>")
+    return "\n".join(lines)
+
+
+def country_list_messages(countries, limit=3800):
+    """The reply to /country_list: every country on the EMGS form with its code,
+    A to Z, split into as many messages as it takes."""
+    names = country_names(countries)
+    if names is None:
+        return [COUNTRY_UNAVAILABLE]
+    messages, text = [], "🌍 <b>Countries and their EMGS codes</b>\n"
+    for code, name in sorted(names.items(), key=lambda kv: kv[1]):
+        line = "\n" + country_line(code, name)
+        if len(text) + len(line) > limit:
+            messages.append(text)
+            text = "🌍 <b>Countries</b> <i>(continued)</i>\n"
+        text += line
+    messages.append(text + "\n\n<i>Use the code with /status, e.g. /status A1234567 IN</i>")
+    return messages
 
 
 def bot_answer(text, countries):
@@ -232,9 +297,7 @@ class Bot:
         answering = (
             conv and not command and (private or ((msg.get("reply_to_message") or {}).get("from") or {}).get("is_bot"))
         )
-        if not answering and (
-            command not in ("", "/start", "/help", "/status", "/track", "/cancel") or (not command and not private)
-        ):
+        if not answering and (command not in COMMANDS or (not command and not private)):
             return
         if self.allowed and chat["id"] not in self.allowed:
             self.reply(msg, "Sorry, this bot only answers in the chats it's set up for.")
@@ -245,6 +308,11 @@ class Bot:
             self.reply(msg, "OK, stopped. Send /track to start again.")
         elif command in ("/start", "/help") or (command == "/status" and not rest.strip()):
             self.reply(msg, BOT_HELP)
+        elif command == "/country_code":
+            self.reply(msg, country_code_reply(self.countries, rest), html=True)
+        elif command == "/country_list":
+            for text in country_list_messages(self.countries):
+                self.reply(msg, text, html=True)
         elif command == "/track":
             self.chats[key] = {"step": "passport", "at": time.monotonic()}
             self.ask(msg, "What's the passport number?", "e.g. A1234567")
@@ -476,6 +544,8 @@ def run_bot(watched=None):
                 "commands": [
                     {"command": "track", "description": "Check a status, step by step"},
                     {"command": "status", "description": "Check a status: /status PASSPORT COUNTRY"},
+                    {"command": "country_code", "description": "A country's code: /country_code India"},
+                    {"command": "country_list", "description": "Every country with its code"},
                     {"command": "help", "description": "How to use this bot"},
                 ]
             },

@@ -280,3 +280,57 @@ def test_button_data_fits_telegram_limit():
     longest = Application("A" * 16, "IN")
     for row in botmod.again_button(longest)["inline_keyboard"] + botmod.watched_buttons("f" * 20)["inline_keyboard"]:
         assert all(len(b["callback_data"].encode()) <= 64 for b in row)
+
+
+def test_country_code(bot, tg):
+    bot.handle(message("/country_code india"))
+    bot.handle(message("/country_code ni"))
+    bot.handle(message("/country_code IN"))
+    bot.handle(message("/country_code Atlantis"))
+    bot.handle(message("/country_code"))
+    india, ni, by_code, none, usage = tg.texts()
+    assert india == "🇮🇳 <code>IN</code> · India"
+    assert ni.split("\n") == ["🇳🇪 <code>NE</code> · Niger", "🇳🇬 <code>NG</code> · Nigeria"]
+    assert by_code == india
+    assert none.startswith("No country on the EMGS form matches 'Atlantis'")
+    assert usage.startswith("Send a country's name after the command")
+
+
+def test_country_commands_work_in_groups(bot, tg):
+    bot.handle(message("/country_code@emgs_tracker_bot india", chat=-200, kind="supergroup", topic=9))
+    [sent] = tg.sent()
+    assert sent["message_thread_id"] == 9 and sent["text"] == "🇮🇳 <code>IN</code> · India"
+
+
+def test_country_list(bot, tg):
+    bot.handle(message("/country_list"))
+    [text] = tg.texts()
+    lines = text.split("\n")
+    assert lines[0] == "🌍 <b>Countries and their EMGS codes</b>"
+    assert lines[2:9] == [
+        "🇧🇩 <code>BD</code> · Bangladesh",
+        "🇨🇳 <code>CN</code> · China",
+        "🇮🇳 <code>IN</code> · India",
+        "🇮🇩 <code>ID</code> · Indonesia",
+        "🇳🇪 <code>NE</code> · Niger",
+        "🇳🇬 <code>NG</code> · Nigeria",
+        "🇵🇰 <code>PK</code> · Pakistan",
+    ]
+
+
+def test_a_long_country_list_is_split(bot):
+    bot.countries.codes = {f"{a}{b}": f"COUNTRY {a}{b}" for a in "ABCDEFGHIJ" for b in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+    bot.countries.fetched = time.monotonic()
+    messages = botmod.country_list_messages(bot.countries)
+    assert len(messages) > 1 and all(len(m) <= 4000 for m in messages)
+    assert sum(m.count("<code>") for m in messages) == 260
+    assert messages[1].startswith("🌍 <b>Countries</b> <i>(continued)</i>")
+
+
+def test_country_list_when_the_site_is_down(bot, tg, monkeypatch):
+    from emgs_watch import client
+
+    monkeypatch.setattr(client, "fetch", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
+    bot.handle(message("/country_list"))
+    bot.handle(message("/country_code india"))
+    assert tg.texts() == [botmod.COUNTRY_UNAVAILABLE] * 2
