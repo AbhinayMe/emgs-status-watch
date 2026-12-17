@@ -45,7 +45,7 @@ python3 emgs_status_watch.py --env-file .env --show --history
 | Add or change a setting | `config.py`, `.env.example`, `docker-compose.yml`, and the main README |
 | Read something new from the result page | `parser.py`, with a fixture in `tests/pages/` |
 | Change how a message looks on Telegram | `layout.py` |
-| Add a bot command or button | `bot.py` (`Bot.handle` for commands, `Bot.tap` for buttons) , `COMMANDS`, `BOT_HELP` and the `setMyCommands` menu in `run_bot` |
+| Add a bot command or button | `bot.py` (`Bot.handle` for commands, `Bot.tap` for buttons), `COMMANDS`, `BOT_HELP` and the `setMyCommands` menu in `run_bot` |
 | Change when alerts go out | `watcher.py` (`run_round`) |
 | Change the state file | `storage.py`, plus a migration in `run_round` and a test that an old file sends no alert |
 
