@@ -2,8 +2,11 @@
 environment are cleared, the network is blocked, and fakes stand in for both."""
 
 import copy
+import http.server
+import json
 import os
 import pathlib
+import threading
 import urllib.request
 
 import pytest
@@ -11,6 +14,8 @@ import pytest
 from emgs_watch import applications, client, parser, telegram
 
 PAGES = pathlib.Path(__file__).parent / "pages"
+REAL_URLOPEN = urllib.request.urlopen  # kept before any test blocks them
+REAL_OPEN = urllib.request.OpenerDirector.open
 
 
 def page(name):
@@ -47,7 +52,7 @@ def no_desktop_notifications(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_network(monkeypatch):
+def no_network(monkeypatch):  # the local_server fixture lets one local server through
     def refuse(*args, **kwargs):
         raise AssertionError("a test tried to use the network")
 
@@ -114,3 +119,57 @@ def tg(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
     monkeypatch.setattr(telegram, "telegram_call", fake)
     return fake
+
+
+class FakeServer:
+    """A local HTTP server standing in for Telegram or ntfy. Set `reply` to
+    (status, body) or to a function of the request returning one; read
+    `requests` for what arrived: (method, path, headers, body)."""
+
+    def __init__(self):
+        self.requests = []
+        self.reply = (200, {"ok": True, "result": {"message_id": 1}})
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                request = (self.command, self.path, dict(self.headers), body)
+                fake.requests.append(request)
+                status, payload = fake.reply(request) if callable(fake.reply) else fake.reply
+                data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
+
+    def json(self, i=-1):
+        return json.loads(self.requests[i][3])
+
+
+@pytest.fixture
+def local_server(monkeypatch):
+    """Lets urllib reach this one local server, and nothing else."""
+    fake = FakeServer()
+
+    def local_only(opener, req, *args, **kwargs):
+        url = req.full_url if isinstance(req, urllib.request.Request) else req
+        assert url.startswith(fake.url + "/"), f"a test tried to reach {url.split('/')[2]}"
+        return REAL_OPEN(opener, req, *args, **kwargs)
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(urllib.request, "_opener", None)  # urlopen builds a fresh one without proxies
+    monkeypatch.setattr(urllib.request, "urlopen", REAL_URLOPEN)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", local_only)
+    yield fake
+    fake.server.shutdown()
+    fake.server.server_close()

@@ -18,6 +18,8 @@ The tests never reach the EMGS site or Telegram. `tests/conftest.py`:
 |---|---|---|
 | `site` | The EMGS site, behind `client.fetch` | Serve a page from `tests/pages/` for a passport: `site.results["A1234567"] = "result_issue"`. Read what was submitted in `site.posts` |
 | `tg` | The Telegram Bot API, behind `telegram.telegram_call` | Read what was sent: `tg.texts()`, `tg.sent("editMessageText")`. Set `tg.fail_html = True` to make Telegram refuse formatted text |
+| `local_server` | A real HTTP server on 127.0.0.1, for testing the Telegram and ntfy connections themselves | Set `local_server.reply` to `(status, body)` or a function of the request. Read what arrived in `local_server.requests`. Only this server can be reached during the test |
+| `Polling` (in `test_bot_polling.py`) | `getUpdates` | Script what each poll returns, or the error it raises; the loop stops when the script runs out |
 | `statuses` (in `test_watcher.py`) | `client.check_status` | Set each passport's next result, or an exception to raise |
 | `alerts_sent` (in `test_watcher.py`) | `alerts.notify` | See every alert's title, topic and Telegram text |
 
@@ -31,8 +33,11 @@ Sample pages in `tests/pages/`:
 | `no_record.html` | "No record found." |
 | `maintenance.html` | A page with no status, which must count as a failed check |
 
-All of them are made up. Never commit a real page without first replacing the
-name, passport, and application and document numbers.
+All of them are made up. `tests/pages/real/` holds pages saved from the live
+site, with names, numbers and dates replaced; its README says how each was
+made. They pin the parser to the real layout, including the mobile copy of
+each section that must not be counted twice. Never commit a real page without
+first replacing the name, passport, and application and document numbers.
 
 ## What each test file covers
 
@@ -41,11 +46,14 @@ name, passport, and application and document numbers.
 | `test_config.py` | Settings, `.env` files, durations, true/false values |
 | `test_applications.py` | Parsing `EMGS_APPLICATIONS`, masking, fingerprints |
 | `test_parser.py` | Page text, summary, history, no record, broken pages |
+| `test_real_pages.py` | Golden output for the pages saved from the live site |
 | `test_client.py` | The form submission and nationality checks |
 | `test_layout.py` | Telegram layout, "What changed", History splitting |
 | `test_storage.py` | State file, damaged files, the key file |
 | `test_watcher.py` | When alerts go out, failure warnings, and that old state files send no false alerts |
 | `test_bot.py` | Every bot command, button and conversation step |
+| `test_bot_polling.py` | The polling loop: offsets, skipping stale messages, back-off, surviving bad updates and crashes |
+| `test_telegram.py` | The Telegram and ntfy connections over HTTP: errors without the token, the plain-text fallback, `--telegram-ids` |
 | `test_alerts.py` | Sending to each channel, and fallbacks |
 | `test_cli.py` | Flags, exit codes, SIGTERM, both ways of starting |
 
@@ -62,21 +70,11 @@ name, passport, and application and document numbers.
 
 ## Known gaps
 
-The suite covers about 90% of branches. Ranked by risk, the gaps to close next are:
+The suite covers about 92% of branches. Still to do:
 
-1. **No real pages.** Every page in `tests/pages/` is hand-made. The real page
-   shows the issues and history twice, once for desktop and once for mobile,
-   and the mobile copy writes dates in a different order. An anonymised copy
-   of a real page for each state would catch layout changes and double
-   counting.
-2. **The Telegram connection** (`telegram.telegram_call`) is only ever faked.
-   Its error handling, including keeping the token out of error text, needs a
-   test against a fake HTTP server.
-3. **The bot's polling loop** (`bot.run_bot`): offsets, skipping stale
-   messages, back-off, and surviving a bad update.
-4. **`watcher.watch_forever`**: stopping after a settings error, and warning
+1. **`watcher.watch_forever`**: stopping after a settings error, and warning
    once on a crash.
-5. **ntfy**: the URL, the title and the auth header.
-
-Coverage isn't checked in CI yet. Adding a 90% branch-coverage floor is the
-next step.
+2. **A coverage floor in CI**, so coverage can't quietly drop.
+3. **More real pages** as applications reach new stages, especially an
+   approved one and a live page with an open issue (`issue_open.html` is
+   rebuilt from a live layout, not saved whole).

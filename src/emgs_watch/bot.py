@@ -531,10 +531,12 @@ class Bot:
                 raise
 
 
-def run_bot(watched=None):
+def run_bot(watched=None, stop=None):
     """Answers lookups sent to the bot, forever. Runs on its own thread in --loop
     mode (with EMGS_BOT=true), or on its own with --bot.
-    watched: the watcher's applications by fingerprint, for its messages' buttons."""
+    watched: the watcher's applications by fingerprint, for its messages' buttons.
+    stop: a threading.Event that ends the loop after the current batch of updates
+    (the tests use it)."""
     bot = Bot(bot_allowed_chats(), watched)
     offset, failures = None, 0
     try:
@@ -556,7 +558,7 @@ def run_bot(watched=None):
         "Bot: answering status lookups" + (f" in {len(bot.allowed)} chat(s)" if bot.allowed else " from anyone"),
         flush=True,
     )
-    while True:
+    while stop is None or not stop.is_set():
         try:
             params = {"timeout": 50, "allowed_updates": ["message", "callback_query"]}
             if offset is not None:
