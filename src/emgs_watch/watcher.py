@@ -20,7 +20,7 @@ def run_round(apps, state_file, announce=None, every=None, buttons=False):
     that fails now is posted after its next successful check. An application's
     very first check is always posted too, unless startup messages are off.
     every: the check interval, mentioned in those messages.
-    buttons: put Check again and History buttons under the Telegram messages;
+    buttons: put the bot's result buttons (Check again, History, details) under the Telegram messages;
     only when the bot is running, since it's what answers them."""
     announce = set() if announce is None else announce
     state = load_state(state_file)

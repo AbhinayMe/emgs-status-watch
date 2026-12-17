@@ -49,7 +49,7 @@ flowchart LR
 | `alerts.py` | Sends one alert to every configured channel; a failing channel never stops the others |
 | `storage.py` | Reads and writes the state file and its fingerprint key |
 | `watcher.py` | `run_round()` checks every application once; `watch_forever()` repeats it |
-| `bot.py` | `/status`, `/track`, the country buttons, Check again and History (also under the watcher's alerts) |
+| `bot.py` | `/status`, `/track`, the country buttons, Check again, History and Application details (also under the watcher's alerts) |
 | `cli.py` | Command-line flags, exit codes and SIGTERM handling |
 
 `emgs_status_watch.py` at the top of the repository only starts `cli.run()`.
@@ -94,11 +94,11 @@ summary quietly, with no change alert.
 | Data | Where | Kept? |
 |---|---|---|
 | Passport numbers | Environment only (`EMGS_APPLICATIONS`) | Never written to disk or logs. Alerts show the last 4 characters at most |
-| Applicant name, application and document numbers | The result page | Left out of the summary and History; never sent or saved. Only `--show --raw` prints them, locally |
+| Applicant name, application and document numbers | The result page | Left out of the summary, alerts and History, and never saved. Sent only when someone taps **Application details**, as a reply in that chat (the travel document number masked). `--show --raw` prints them locally |
 | Last-seen summary per application | `state.json` | Yes, keyed by an HMAC fingerprint of passport + nationality |
 | Fingerprint key | `state.json.key` (mode 600) | Yes, random, created on first run |
-| Bot lookups | Telegram button data only | The bot itself saves nothing. Check again and History carry the passport in the button's `callback_data` |
-| Buttons on watcher alerts | Telegram button data only | They carry the application's state-file fingerprint (`wagain:<key>`, `whist:<key>`), never the passport. The bot maps it back using the configured applications, only in `TELEGRAM_CHAT_ID`. Tapping them never touches `state.json` |
+| Bot lookups | Telegram button data only | The bot itself saves nothing. Check again, History and Application details carry the passport in the button's `callback_data` |
+| Buttons on watcher alerts | Telegram button data only | They carry the application's state-file fingerprint (`wagain:<key>`, `whist:<key>`, `winfo:<key>`), never the passport. The bot maps it back using the configured applications, only in `TELEGRAM_CHAT_ID`. Tapping them never touches `state.json` |
 
 ### State file format
 

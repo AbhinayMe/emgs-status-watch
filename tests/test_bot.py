@@ -53,6 +53,7 @@ def test_status_in_one_line(bot, tg, site):
     assert sent["text"].startswith("<b>Passport</b> · <code>…4567</code> 🇮🇳\n\n⚠️ <b>Pending additional")
     assert sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "again:A1234567:IN"
     assert sent["reply_markup"]["inline_keyboard"][0][1]["callback_data"] == "hist:A1234567:IN"
+    assert sent["reply_markup"]["inline_keyboard"][1][0]["callback_data"] == "info:A1234567:IN"
     assert site.posts[-1]["travel_doc_no"] == "A1234567"
 
 
@@ -240,3 +241,42 @@ def test_watcher_buttons_wait_between_lookups(watching, tg):
     watching.tap(tap("whist:f1ngerpr1nt", chat=-100))
     assert tg.sent("answerCallbackQuery")[1]["text"].startswith("One lookup at a time")
     assert len(tg.sent()) == 1
+
+
+def test_details_button_in_a_private_chat(bot, tg):
+    bot.tap(tap("info:A1234567:IN"))
+    assert tg.sent("answerCallbackQuery")[0]["text"] == "Getting the details…"
+    [reply] = tg.sent()
+    assert reply["reply_parameters"]["message_id"] == 50
+    text = reply["text"]
+    assert "Full Name: JANE DOE" in text and "Application Number: <code>700000001</code>" in text
+    assert "Travel Document Number: <code>…4567</code>" in text and "A1234567" not in text
+    assert "Application Type: Student Pass" in text and "<i>As of " in text
+
+
+def test_details_button_in_a_group_topic(bot, tg):
+    bot.tap(tap("info:A1234567:IN", chat=-200, topic=9))
+    [reply] = tg.sent()
+    assert reply["chat_id"] == -200 and reply["message_thread_id"] == 9
+    assert "Full Name: JANE DOE" in reply["text"]
+
+
+def test_details_for_no_record_and_the_wait(bot, tg):
+    bot.tap(tap("info:B7654321:NG"))
+    bot.tap(tap("info:A1234567:IN"))
+    assert tg.texts() == ["EMGS has no record for passport …4321 (NG)."]
+    assert tg.sent("answerCallbackQuery")[1]["text"].startswith("One lookup at a time")
+
+
+def test_details_under_a_watcher_alert(watching, tg):
+    watching.tap(tap("winfo:f1ngerpr1nt", chat=-100, topic=42))
+    [reply] = tg.sent()
+    assert reply["message_thread_id"] == 42
+    assert reply["text"].startswith("<b>Alice</b> · <code>…4567</code>")
+    assert "Application Number: <code>700000001</code>" in reply["text"]
+
+
+def test_button_data_fits_telegram_limit():
+    longest = Application("A" * 16, "IN")
+    for row in botmod.again_button(longest)["inline_keyboard"] + botmod.watched_buttons("f" * 20)["inline_keyboard"]:
+        assert all(len(b["callback_data"].encode()) <= 64 for b in row)

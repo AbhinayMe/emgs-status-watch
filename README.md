@@ -160,6 +160,13 @@ fresh from the site, so it counts toward the 30-second wait like any lookup.
 A history too long for one Telegram message continues in the next (up to 3);
 beyond that, the oldest entries are counted and it links to the EMGS site.
 
+Under those, **🪪 Application details** replies with what EMGS shows at the top
+of the result page: the full name, the travel document number (masked to its
+last 4 characters at most), the application number, the application type, and
+the status at a glance (percentage, open issues, last update). It's looked up
+fresh, counts toward the 30-second wait, and is never saved or logged. In a
+group, everyone in it can read the reply, name and application number included.
+
 - **In a private chat** with the bot, the `/status` can be left out:
   `A1234567 IN` is enough. `/start` or `/help` shows how to use it, and
   `/cancel` stops a `/track` in progress (one left for 10 minutes is dropped).
@@ -171,7 +178,7 @@ beyond that, the oldest entries are counted and it links to the EMGS site.
 - The country can be the two-letter code or the name as EMGS spells it
   (`India`, `Nigeria`; the start of a name works if it matches only one).
 - Lookups aren't saved or logged and don't change what the watcher tracks
-  (the Check again and History buttons carry the passport in the message's button data,
+  (the result buttons carry the passport in the message's button data,
   which only the bot can read). To
   go easy on the EMGS site, a chat can look up once every 30 seconds, and the
   bot and the watcher never query the site at the same time.
@@ -180,7 +187,7 @@ beyond that, the oldest entries are counted and it links to the EMGS site.
   your private chat's ID is your own user ID).
 - **Buttons on the watcher's own messages.** With `EMGS_BOT=true` in `--loop`
   mode, the startup status and each change alert in your alerts chat also get
-  **🔄 Check again** and **📜 History**. They reply under the alert (which stays
+  **🔄 Check again**, **📜 History** and **🪪 Application details**. They reply under the alert (which stays
   as it was) with the status or history looked up fresh, and never change what
   the watcher has saved, so they can't cause or hide a change alert. These
   buttons name the application by its fingerprint in the state file, not its

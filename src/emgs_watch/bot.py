@@ -9,8 +9,8 @@ from datetime import datetime
 from . import client, telegram
 from .applications import Application
 from .config import bot_allowed_chats, env
-from .layout import app_heading, escape, flag, history_html, render_html
-from .parser import NO_RECORD, history_parts
+from .layout import app_heading, details_html, escape, flag, history_html, render_html
+from .parser import NO_RECORD, details, history_parts
 
 BOT_COOLDOWN = 30  # seconds a chat waits between lookups, to go easy on the site
 BOT_STALE = 10 * 60  # messages older than this (sent while it was down) are skipped
@@ -22,8 +22,9 @@ BOT_HELP = (
     "/status A1234567 IN: the same in one line (the country can also be its name, "
     "e.g. India). In a private chat you can leave out /status.\n"
     "/cancel: stop a /track you've started.\n\n"
-    "Each result has a Check again button, and a History button for every update "
-    "and comment EMGS shows. Passport numbers aren't saved or logged."
+    "Each result has a Check again button, a History button for every update "
+    "and comment EMGS shows, and an Application details button (name, application "
+    "number and type). Passport numbers aren't saved or logged."
 )
 LOOKUP = re.compile(r"^(?P<pp>[A-Za-z0-9]{5,16})\s*[:\s,]\s*(?P<nat>[A-Za-z][A-Za-z .'()-]*)$")
 
@@ -105,33 +106,48 @@ def bot_answer(text, countries):
     return bot_lookup(app), app
 
 
-def again_button(app):
-    """The buttons under a result: Check again, and History. The passport rides in
-    the buttons' data, which Telegram keeps with the message; nothing is stored by
-    the bot."""
-    ref = f"{app.passport}:{app.nationality}"
+def result_buttons(again, hist, info):
+    """The buttons under a result, given each one's callback data."""
     return {
         "inline_keyboard": [
             [
-                {"text": "🔄 Check again", "callback_data": f"again:{ref}"},
-                {"text": "📜 History", "callback_data": f"hist:{ref}"},
-            ]
+                {"text": "🔄 Check again", "callback_data": again},
+                {"text": "📜 History", "callback_data": hist},
+            ],
+            [{"text": "🪪 Application details", "callback_data": info}],
         ]
     }
+
+
+def again_button(app):
+    """The buttons under a result: Check again, History and Application details.
+    The passport rides in the buttons' data, which Telegram keeps with the message;
+    nothing is stored by the bot."""
+    ref = f"{app.passport}:{app.nationality}"
+    return result_buttons(f"again:{ref}", f"hist:{ref}", f"info:{ref}")
 
 
 def watched_buttons(key):
     """The same buttons, under the watcher's own messages. These name the application
     by its fingerprint in the state file, never its passport number: the alerts
     chat may have other members, and button data travels with the message."""
-    return {
-        "inline_keyboard": [
-            [
-                {"text": "🔄 Check again", "callback_data": f"wagain:{key}"},
-                {"text": "📜 History", "callback_data": f"whist:{key}"},
-            ]
-        ]
-    }
+    return result_buttons(f"wagain:{key}", f"whist:{key}", f"winfo:{key}")
+
+
+def bot_details(app):
+    """Looks up one application's details (name, masked travel document number,
+    application number and type, status), as Telegram HTML. Shown only when
+    someone taps for it; never saved or logged."""
+    try:
+        with client.SITE_LOCK:
+            text = client._check_status(app, raw=True)
+        d = details(text)
+    except Exception as e:
+        print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: details lookup failed: {e}", file=sys.stderr, flush=True)
+        return "I couldn't get the details from the EMGS site just now. Please try again in a few minutes."
+    if d is None:
+        return f"EMGS has no record for passport {escape(app.tail)} ({app.nationality})."
+    return details_html(d, app_heading(app)) + f"\n\n<i>As of {datetime.now():%d/%m/%Y %H:%M}</i>"
 
 
 def bot_history(app):
@@ -301,7 +317,7 @@ class Bot:
         msg = query.get("message") or {}
         chat_id = (msg.get("chat") or {}).get("id")
         note, work = "", None
-        if data.startswith(("wagain:", "whist:")):
+        if data.startswith(("wagain:", "whist:", "winfo:")):
             note, work = self.tap_watched(msg, chat_id, data)
         elif chat_id is None or (self.allowed and chat_id not in self.allowed):
             note = "This button isn't available here."
@@ -311,6 +327,8 @@ class Bot:
             note, work = self.tap_again(msg, chat_id, data)
         elif data.startswith("hist:"):
             note, work = self.tap_history(msg, chat_id, data)
+        elif data.startswith("info:"):
+            note, work = self.tap_details(msg, chat_id, data)
         try:
             telegram.telegram_call("answerCallbackQuery", {"callback_query_id": query["id"], "text": note})
         except RuntimeError as e:  # e.g. a tap from before a restart: still do the work
@@ -388,6 +406,13 @@ class Bot:
 
         return "Getting the history…", post
 
+    def tap_details(self, msg, chat_id, data):
+        """Posts the application's details as a reply to the result."""
+        app, problem = self.tapped_app(chat_id, data)
+        if not app:
+            return problem, None
+        return "Getting the details…", lambda: self.reply(msg, bot_details(app), html=True)
+
     def tap_watched(self, msg, chat_id, data):
         """A button under one of the watcher's messages. It works only in the chat the
         watcher posts to (whatever EMGS_BOT_CHATS says, since that chat already sees
@@ -411,6 +436,8 @@ class Bot:
                     self.reply(msg, text, html=True)
 
             return "Getting the history…", post_history
+        if kind == "winfo":
+            return "Getting the details…", lambda: self.reply(msg, bot_details(app), html=True)
 
         def post_status():
             text = f"{bot_lookup(app)}\n\n<i>Checked again {datetime.now():%d/%m/%Y %H:%M}</i>"
