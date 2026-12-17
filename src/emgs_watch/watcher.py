@@ -7,6 +7,7 @@ from datetime import datetime
 from . import alerts, bot, client
 from .config import ConfigError, describe, env, fail_alert_after, startup_message_enabled
 from .layout import app_heading, render_html, what_changed
+from .parser import NO_RECORD
 from .storage import STATE_FORMAT, load_secret, load_state, save_state
 
 PAUSE = 5  # seconds between applications, to go easy on the site
@@ -41,7 +42,6 @@ def run_round(apps, state_file, announce=None, every=None, buttons=False):
         now = datetime.now()
         entry = state["apps"].setdefault(keys[app], {"status": None, "failures": 0})
         entry["label"] = app.label  # makes the state file readable; never the passport
-        markup = bot.watched_buttons(keys[app]) if buttons else None
         try:
             text = client.check_status(app)
         except ConfigError:
@@ -62,6 +62,8 @@ def run_round(apps, state_file, announce=None, every=None, buttons=False):
             save_state(state_file, state)
             continue
 
+        outcome = bot.NOT_FOUND if text == NO_RECORD else bot.FOUND
+        markup = bot.watched_buttons(keys[app], outcome) if buttons else None
         previous = entry.get("status")
         migrated = previous is not None and entry.get("format") != STATE_FORMAT
         if migrated:

@@ -26,7 +26,8 @@ BOT_HELP = (
     "/country_list: every country with its code.\n\n"
     "Each result has a Check again button, a History button for every update "
     "and comment EMGS shows, and an Application details button (name, application "
-    "number and type). Passport numbers aren't saved or logged."
+    "number and type). If EMGS has no record, you can check again or try another "
+    "passport. Passport numbers aren't saved or logged."
 )
 COMMANDS = ("", "/start", "/help", "/status", "/track", "/cancel", "/country_code", "/country_list")
 LOOKUP = re.compile(r"^(?P<pp>[A-Za-z0-9]{5,16})\s*[:\s,]\s*(?P<nat>[A-Za-z][A-Za-z .'()-]*)$")
@@ -61,19 +62,23 @@ class Countries:
         return self.codes
 
 
+# What a lookup found, which decides the buttons under its reply.
+FOUND, NOT_FOUND, FAILED = "found", "not found", "failed"
+
+
 def bot_lookup(app):
-    """Looks up one application and returns the reply, as Telegram HTML."""
+    """Looks up one application: (the reply as Telegram HTML, FOUND, NOT_FOUND or FAILED)."""
     try:
         summary = client.check_status(app)
     except Exception as e:
         print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: lookup failed: {e}", file=sys.stderr, flush=True)
-        return "I couldn't get the status from the EMGS site just now. Please try again in a few minutes."
+        return "I couldn't get the status from the EMGS site just now. Please try again in a few minutes.", FAILED
     if summary == NO_RECORD:
         return (
             f"EMGS has no record for passport {escape(app.tail)} ({app.nationality}). Check the "
             "number and the country; a new application can take a few days to show up."
-        )
-    return render_html(summary, app_heading(app))
+        ), NOT_FOUND
+    return render_html(summary, app_heading(app)), FOUND
 
 
 def resolve_country(countries, text):
@@ -157,7 +162,7 @@ def country_list_messages(countries, limit=3800):
 
 def bot_answer(text, countries):
     """The reply to a one-line lookup (the words after /status, or a private message):
-    (text as Telegram HTML, the application looked up or None)."""
+    (text as Telegram HTML, the buttons to show under it or None)."""
     m = LOOKUP.match(text.strip())
     if not m:
         return (
@@ -168,35 +173,44 @@ def bot_answer(text, countries):
     if problem:
         return problem, None
     app = Application(m["pp"].upper(), code)
-    return bot_lookup(app), app
+    text, outcome = bot_lookup(app)
+    return text, again_button(app, outcome)
 
 
-def result_buttons(again, hist, info):
-    """The buttons under a result, given each one's callback data."""
+def result_buttons(again, hist, info, outcome=FOUND, other=None):
+    """The buttons under a result, given each one's callback data. History and
+    Application details only make sense once EMGS has the application, so a "no
+    record" or a failed lookup gets Check again alone, plus `other` (a button to
+    look up another passport) when there's no record."""
+    check = {"text": "🔄 Check again", "callback_data": again}
+    if outcome != FOUND:
+        rows = [[check]]
+        if outcome == NOT_FOUND and other:
+            rows[0].append({"text": "✏️ Another passport", "callback_data": other})
+        return {"inline_keyboard": rows}
     return {
         "inline_keyboard": [
-            [
-                {"text": "🔄 Check again", "callback_data": again},
-                {"text": "📜 History", "callback_data": hist},
-            ],
+            [check, {"text": "📜 History", "callback_data": hist}],
             [{"text": "🪪 Application details", "callback_data": info}],
         ]
     }
 
 
-def again_button(app):
-    """The buttons under a result: Check again, History and Application details.
-    The passport rides in the buttons' data, which Telegram keeps with the message;
-    nothing is stored by the bot."""
+def again_button(app, outcome=FOUND):
+    """The buttons under a result: Check again, History and Application details
+    (only Check again and Another passport when EMGS has no record). The passport
+    rides in the buttons' data, which Telegram keeps with the message; nothing is
+    stored by the bot."""
     ref = f"{app.passport}:{app.nationality}"
-    return result_buttons(f"again:{ref}", f"hist:{ref}", f"info:{ref}")
+    return result_buttons(f"again:{ref}", f"hist:{ref}", f"info:{ref}", outcome, "track")
 
 
-def watched_buttons(key):
+def watched_buttons(key, outcome=FOUND):
     """The same buttons, under the watcher's own messages. These name the application
     by its fingerprint in the state file, never its passport number: the alerts
-    chat may have other members, and button data travels with the message."""
-    return result_buttons(f"wagain:{key}", f"whist:{key}", f"winfo:{key}")
+    chat may have other members, and button data travels with the message. The
+    watcher's passports come from its settings, so there's no Another passport."""
+    return result_buttons(f"wagain:{key}", f"whist:{key}", f"winfo:{key}", outcome)
 
 
 def bot_details(app):
@@ -314,8 +328,7 @@ class Bot:
             for text in country_list_messages(self.countries):
                 self.reply(msg, text, html=True)
         elif command == "/track":
-            self.chats[key] = {"step": "passport", "at": time.monotonic()}
-            self.ask(msg, "What's the passport number?", "e.g. A1234567")
+            self.start_track(msg, key)
         elif answering:
             self.answer(msg, key, conv, text)
         else:  # /status PASSPORT COUNTRY, or the same in a private chat without /status
@@ -324,8 +337,13 @@ class Bot:
                 return
             if self.wait_reply(msg, chat["id"]):
                 return
-            text, app = bot_answer(rest, self.countries)
-            self.reply(msg, text, again_button(app) if app else None, html=True)
+            text, markup = bot_answer(rest, self.countries)
+            self.reply(msg, text, markup, html=True)
+
+    def start_track(self, msg, key):
+        """Starts /track: asks for the passport number."""
+        self.chats[key] = {"step": "passport", "at": time.monotonic()}
+        self.ask(msg, "What's the passport number?", "e.g. A1234567")
 
     def wait_reply(self, msg, chat_id):
         """Replies and returns True if the chat must wait; otherwise starts its wait."""
@@ -364,7 +382,8 @@ class Bot:
             return  # the conversation stays, so they can answer again after the wait
         del self.chats[key]
         app = Application(conv["passport"], code)
-        self.reply(msg, bot_lookup(app), again_button(app), html=True)
+        text, outcome = bot_lookup(app)
+        self.reply(msg, text, again_button(app, outcome), html=True)
 
     def country_buttons(self):
         try:
@@ -397,6 +416,8 @@ class Bot:
             note, work = self.tap_history(msg, chat_id, data)
         elif data.startswith("info:"):
             note, work = self.tap_details(msg, chat_id, data)
+        elif data == "track":  # Another passport, under a "no record" reply
+            note, work = "", lambda: self.start_track(msg, (chat_id, sender.get("id")))
         try:
             telegram.telegram_call("answerCallbackQuery", {"callback_query_id": query["id"], "text": note})
         except RuntimeError as e:  # e.g. a tap from before a restart: still do the work
@@ -453,10 +474,12 @@ class Bot:
 
         def look_up():
             # Update the result in place, with the time, so it's clear it was rechecked.
+            # The buttons follow the new result: History appears once EMGS has a record.
+            text, outcome = bot_lookup(app)
             self.edit(
                 msg,
-                f"{bot_lookup(app)}\n\n<i>Checked again {datetime.now():%d/%m/%Y %H:%M}</i>",
-                again_button(app),
+                f"{text}\n\n<i>Checked again {datetime.now():%d/%m/%Y %H:%M}</i>",
+                again_button(app, outcome),
                 html=True,
             )
 
@@ -508,8 +531,9 @@ class Bot:
             return "Getting the details…", lambda: self.reply(msg, bot_details(app), html=True)
 
         def post_status():
-            text = f"{bot_lookup(app)}\n\n<i>Checked again {datetime.now():%d/%m/%Y %H:%M}</i>"
-            self.reply(msg, text, watched_buttons(key), html=True)
+            text, outcome = bot_lookup(app)
+            text += f"\n\n<i>Checked again {datetime.now():%d/%m/%Y %H:%M}</i>"
+            self.reply(msg, text, watched_buttons(key, outcome), html=True)
 
         return "Checking…", post_status
 

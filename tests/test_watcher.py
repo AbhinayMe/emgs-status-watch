@@ -214,3 +214,11 @@ def test_buttons_only_when_the_bot_runs(statuses, alerts_sent, state_file):
     data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
     assert data == [f"wagain:{key}", f"whist:{key}", f"winfo:{key}"]
     assert "A1234567" not in json.dumps(markup)  # the passport never rides in the buttons
+
+
+def test_no_record_alert_has_check_again_only(statuses, alerts_sent, state_file):
+    statuses.update(A1234567=parser.NO_RECORD)
+    watcher.run_round([ALICE], state_file, {ALICE}, 3600, buttons=True)
+    [markup] = alerts_sent.markups
+    key = ALICE.key(storage.load_secret(state_file))
+    assert markup == {"inline_keyboard": [[{"text": "🔄 Check again", "callback_data": f"wagain:{key}"}]]}
