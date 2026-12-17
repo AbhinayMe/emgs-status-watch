@@ -47,9 +47,10 @@ def send_ntfy(title, message):
     urllib.request.urlopen(req, timeout=30).close()
 
 
-def notify(title, message, topic="", html=None):
+def notify(title, message, topic="", html=None, markup=None):
     """Prints the alert and sends it to every configured channel; a failed channel never stops checks.
-    html: a formatted Telegram version of the alert; the other channels get title and message."""
+    html: a formatted Telegram version of the alert; the other channels get title and message.
+    markup: buttons under the Telegram message (only with html)."""
     print(f"\n=== {title} ({datetime.now():%Y-%m-%d %H:%M}) ===\n{message}\n", flush=True)
     try:
         if platform.system() == "Darwin":
@@ -63,7 +64,7 @@ def notify(title, message, topic="", html=None):
         try:
             plain = f"{title}\n\n{message}"
             if html:
-                telegram.send_telegram(html, topic, html=True, fallback=plain)
+                telegram.send_telegram(html, topic, html=True, fallback=plain, markup=markup)
             else:
                 telegram.send_telegram(plain, topic)
         except Exception as e:

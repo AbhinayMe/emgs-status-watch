@@ -208,6 +208,27 @@ def history_parts(text):
     return parts
 
 
+def details(text):
+    """The applicant's details from the result page's summary block, for the
+    Application details button: every "Label :" / value pair up to the status
+    (Full Name, Travel Document Number, Application Number, Application Type...),
+    plus the status, percentage, open issues and latest update. Unlike summarize(),
+    this keeps the name and application number: it's shown only when asked for,
+    and never saved. The travel document number is already masked by the caller.
+
+    Returns None for no record; raises RuntimeError if the page isn't a result."""
+    lines = text.split("\n")
+    if NO_RECORD in lines:
+        return None
+    summary = summarize(text)  # also checks it's a real result page
+    fields = []
+    end = lines.index("Application Status :")
+    for i, line in enumerate(lines[:end]):
+        if line.endswith(" :") and i + 1 < end and not lines[i + 1].endswith(":"):
+            fields.append((line[:-2].strip(), lines[i + 1]))
+    return {"fields": fields, "summary": summary}
+
+
 def history(text):
     """history_parts() as plain text, for --show --history."""
     p = history_parts(text)

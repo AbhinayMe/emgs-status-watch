@@ -8,9 +8,9 @@ from datetime import datetime
 
 from . import client, telegram
 from .applications import Application
-from .config import bot_allowed_chats
-from .layout import app_heading, escape, flag, history_html, render_html
-from .parser import NO_RECORD, history_parts
+from .config import bot_allowed_chats, env
+from .layout import app_heading, details_html, escape, flag, history_html, render_html
+from .parser import NO_RECORD, details, history_parts
 
 BOT_COOLDOWN = 30  # seconds a chat waits between lookups, to go easy on the site
 BOT_STALE = 10 * 60  # messages older than this (sent while it was down) are skipped
@@ -21,10 +21,14 @@ BOT_HELP = (
     "/track: I'll ask for the passport number, then the country.\n"
     "/status A1234567 IN: the same in one line (the country can also be its name, "
     "e.g. India). In a private chat you can leave out /status.\n"
-    "/cancel: stop a /track you've started.\n\n"
-    "Each result has a Check again button, and a History button for every update "
-    "and comment EMGS shows. Passport numbers aren't saved or logged."
+    "/cancel: stop a /track you've started.\n"
+    "/country_code India: the two-letter code EMGS uses for a country.\n"
+    "/country_list: every country with its code.\n\n"
+    "Each result has a Check again button, a History button for every update "
+    "and comment EMGS shows, and an Application details button (name, application "
+    "number and type). Passport numbers aren't saved or logged."
 )
+COMMANDS = ("", "/start", "/help", "/status", "/track", "/cancel", "/country_code", "/country_list")
 LOOKUP = re.compile(r"^(?P<pp>[A-Za-z0-9]{5,16})\s*[:\s,]\s*(?P<nat>[A-Za-z][A-Za-z .'()-]*)$")
 
 
@@ -84,9 +88,71 @@ def resolve_country(countries, text):
     if not code:
         return None, (
             f"I don't know the country {escape(repr(text.strip()))}. Use its two-letter code "
-            "(e.g. IN for India, NG for Nigeria) or its full name as EMGS spells it."
+            "(e.g. IN for India, NG for Nigeria) or its full name as EMGS spells it. "
+            "/country_list shows them all."
         )
     return code, None
+
+
+COUNTRY_UNAVAILABLE = "I couldn't load the country list from the EMGS site just now. Please try again in a few minutes."
+COUNTRY_MATCHES = 15  # the most matches /country_code lists
+
+
+def country_names(countries):
+    """The site's code -> name, or None if it can't be loaded."""
+    try:
+        return countries.names()
+    except Exception as e:
+        print(
+            f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't load the country list: {e}", file=sys.stderr, flush=True
+        )
+        return None
+
+
+def country_line(code, name):
+    return f"{flag(code)} <code>{code}</code> · {escape(name.title())}"
+
+
+def country_code_reply(countries, text):
+    """The reply to /country_code NAME: every country whose name (or code) matches,
+    as Telegram HTML."""
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return "Send a country's name after the command, e.g.\n/country_code India\n\nOr /country_list for all of them."
+    names = country_names(countries)
+    if names is None:
+        return COUNTRY_UNAVAILABLE
+    wanted = text.lower()
+    exact = [c for c, n in names.items() if n.lower() == wanted or c.lower() == wanted]
+    starts = [c for c, n in names.items() if n.lower().startswith(wanted)]
+    within = [c for c, n in names.items() if wanted in n.lower() and c not in starts]
+    found = exact or sorted(starts, key=names.get) + sorted(within, key=names.get)
+    if not found:
+        return (
+            f"No country on the EMGS form matches {escape(repr(text))}. "
+            "Send /country_list to see every country with its code."
+        )
+    lines = [country_line(c, names[c]) for c in found[:COUNTRY_MATCHES]]
+    if len(found) > COUNTRY_MATCHES:
+        lines.append(f"<i>…and {len(found) - COUNTRY_MATCHES} more. Type more of the name to narrow it down.</i>")
+    return "\n".join(lines)
+
+
+def country_list_messages(countries, limit=3800):
+    """The reply to /country_list: every country on the EMGS form with its code,
+    A to Z, split into as many messages as it takes."""
+    names = country_names(countries)
+    if names is None:
+        return [COUNTRY_UNAVAILABLE]
+    messages, text = [], "🌍 <b>Countries and their EMGS codes</b>\n"
+    for code, name in sorted(names.items(), key=lambda kv: kv[1]):
+        line = "\n" + country_line(code, name)
+        if len(text) + len(line) > limit:
+            messages.append(text)
+            text = "🌍 <b>Countries</b> <i>(continued)</i>\n"
+        text += line
+    messages.append(text + "\n\n<i>Use the code with /status, e.g. /status A1234567 IN</i>")
+    return messages
 
 
 def bot_answer(text, countries):
@@ -105,19 +171,48 @@ def bot_answer(text, countries):
     return bot_lookup(app), app
 
 
-def again_button(app):
-    """The buttons under a result: Check again, and History. The passport rides in
-    the buttons' data, which Telegram keeps with the message; nothing is stored by
-    the bot."""
-    ref = f"{app.passport}:{app.nationality}"
+def result_buttons(again, hist, info):
+    """The buttons under a result, given each one's callback data."""
     return {
         "inline_keyboard": [
             [
-                {"text": "🔄 Check again", "callback_data": f"again:{ref}"},
-                {"text": "📜 History", "callback_data": f"hist:{ref}"},
-            ]
+                {"text": "🔄 Check again", "callback_data": again},
+                {"text": "📜 History", "callback_data": hist},
+            ],
+            [{"text": "🪪 Application details", "callback_data": info}],
         ]
     }
+
+
+def again_button(app):
+    """The buttons under a result: Check again, History and Application details.
+    The passport rides in the buttons' data, which Telegram keeps with the message;
+    nothing is stored by the bot."""
+    ref = f"{app.passport}:{app.nationality}"
+    return result_buttons(f"again:{ref}", f"hist:{ref}", f"info:{ref}")
+
+
+def watched_buttons(key):
+    """The same buttons, under the watcher's own messages. These name the application
+    by its fingerprint in the state file, never its passport number: the alerts
+    chat may have other members, and button data travels with the message."""
+    return result_buttons(f"wagain:{key}", f"whist:{key}", f"winfo:{key}")
+
+
+def bot_details(app):
+    """Looks up one application's details (name, masked travel document number,
+    application number and type, status), as Telegram HTML. Shown only when
+    someone taps for it; never saved or logged."""
+    try:
+        with client.SITE_LOCK:
+            text = client._check_status(app, raw=True)
+        d = details(text)
+    except Exception as e:
+        print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: details lookup failed: {e}", file=sys.stderr, flush=True)
+        return "I couldn't get the details from the EMGS site just now. Please try again in a few minutes."
+    if d is None:
+        return f"EMGS has no record for passport {escape(app.tail)} ({app.nationality})."
+    return details_html(d, app_heading(app)) + f"\n\n<i>As of {datetime.now():%d/%m/%Y %H:%M}</i>"
 
 
 def bot_history(app):
@@ -139,8 +234,10 @@ def bot_history(app):
 class Bot:
     """Answers lookups: /status in one line, or /track step by step."""
 
-    def __init__(self, allowed=frozenset()):
+    def __init__(self, allowed=frozenset(), watched=None):
         self.allowed = allowed
+        # The watcher's applications by fingerprint, for the buttons under its messages.
+        self.watched = watched or {}
         self.countries = Countries()
         self.last_lookup = {}  # chat ID -> when it last looked something up
         self.chats = {}  # (chat ID, user ID) -> a /track conversation in progress
@@ -200,9 +297,7 @@ class Bot:
         answering = (
             conv and not command and (private or ((msg.get("reply_to_message") or {}).get("from") or {}).get("is_bot"))
         )
-        if not answering and (
-            command not in ("", "/start", "/help", "/status", "/track", "/cancel") or (not command and not private)
-        ):
+        if not answering and (command not in COMMANDS or (not command and not private)):
             return
         if self.allowed and chat["id"] not in self.allowed:
             self.reply(msg, "Sorry, this bot only answers in the chats it's set up for.")
@@ -213,6 +308,11 @@ class Bot:
             self.reply(msg, "OK, stopped. Send /track to start again.")
         elif command in ("/start", "/help") or (command == "/status" and not rest.strip()):
             self.reply(msg, BOT_HELP)
+        elif command == "/country_code":
+            self.reply(msg, country_code_reply(self.countries, rest), html=True)
+        elif command == "/country_list":
+            for text in country_list_messages(self.countries):
+                self.reply(msg, text, html=True)
         elif command == "/track":
             self.chats[key] = {"step": "passport", "at": time.monotonic()}
             self.ask(msg, "What's the passport number?", "e.g. A1234567")
@@ -285,7 +385,9 @@ class Bot:
         msg = query.get("message") or {}
         chat_id = (msg.get("chat") or {}).get("id")
         note, work = "", None
-        if chat_id is None or (self.allowed and chat_id not in self.allowed):
+        if data.startswith(("wagain:", "whist:", "winfo:")):
+            note, work = self.tap_watched(msg, chat_id, data)
+        elif chat_id is None or (self.allowed and chat_id not in self.allowed):
             note = "This button isn't available here."
         elif data.startswith("cc:"):
             note, work = self.tap_country(msg, (chat_id, sender.get("id")), data[3:])
@@ -293,6 +395,8 @@ class Bot:
             note, work = self.tap_again(msg, chat_id, data)
         elif data.startswith("hist:"):
             note, work = self.tap_history(msg, chat_id, data)
+        elif data.startswith("info:"):
+            note, work = self.tap_details(msg, chat_id, data)
         try:
             telegram.telegram_call("answerCallbackQuery", {"callback_query_id": query["id"], "text": note})
         except RuntimeError as e:  # e.g. a tap from before a restart: still do the work
@@ -370,6 +474,45 @@ class Bot:
 
         return "Getting the history…", post
 
+    def tap_details(self, msg, chat_id, data):
+        """Posts the application's details as a reply to the result."""
+        app, problem = self.tapped_app(chat_id, data)
+        if not app:
+            return problem, None
+        return "Getting the details…", lambda: self.reply(msg, bot_details(app), html=True)
+
+    def tap_watched(self, msg, chat_id, data):
+        """A button under one of the watcher's messages. It works only in the chat the
+        watcher posts to (whatever EMGS_BOT_CHATS says, since that chat already sees
+        these statuses), and only for an application it's still watching. The answer
+        is a reply, so the alert above stays as it was; nothing saved changes."""
+        kind, _, key = data.partition(":")
+        alert_chat = env("TELEGRAM_CHAT_ID")
+        if chat_id is None or str(chat_id) != alert_chat:
+            return "This button isn't available here.", None
+        app = self.watched.get(key)
+        if not app:
+            return "This application isn't being watched any more.", None
+        wait = self.cooldown(chat_id)
+        if wait:
+            return f"One lookup at a time, please: try again in {wait} seconds.", None
+        self.last_lookup[chat_id] = time.monotonic()
+        if kind == "whist":
+
+            def post_history():
+                for text in bot_history(app):
+                    self.reply(msg, text, html=True)
+
+            return "Getting the history…", post_history
+        if kind == "winfo":
+            return "Getting the details…", lambda: self.reply(msg, bot_details(app), html=True)
+
+        def post_status():
+            text = f"{bot_lookup(app)}\n\n<i>Checked again {datetime.now():%d/%m/%Y %H:%M}</i>"
+            self.reply(msg, text, watched_buttons(key), html=True)
+
+        return "Checking…", post_status
+
     def edit(self, msg, text, markup=None, html=False):
         params = {
             "chat_id": msg["chat"]["id"],
@@ -388,10 +531,11 @@ class Bot:
                 raise
 
 
-def run_bot():
+def run_bot(watched=None):
     """Answers lookups sent to the bot, forever. Runs on its own thread in --loop
-    mode (with EMGS_BOT=true), or on its own with --bot."""
-    bot = Bot(bot_allowed_chats())
+    mode (with EMGS_BOT=true), or on its own with --bot.
+    watched: the watcher's applications by fingerprint, for its messages' buttons."""
+    bot = Bot(bot_allowed_chats(), watched)
     offset, failures = None, 0
     try:
         telegram.telegram_call(
@@ -400,6 +544,8 @@ def run_bot():
                 "commands": [
                     {"command": "track", "description": "Check a status, step by step"},
                     {"command": "status", "description": "Check a status: /status PASSPORT COUNTRY"},
+                    {"command": "country_code", "description": "A country's code: /country_code India"},
+                    {"command": "country_list", "description": "Every country with its code"},
                     {"command": "help", "description": "How to use this bot"},
                 ]
             },
@@ -441,14 +587,14 @@ def run_bot():
                 )
 
 
-def run_bot_forever():
+def run_bot_forever(watched=None):
     while True:
         try:
-            run_bot()
+            run_bot(watched)
         except Exception as e:
             print(f"bot stopped: {type(e).__name__}: {e}; restarting in a minute", file=sys.stderr, flush=True)
             time.sleep(60)
 
 
-def start_bot_thread():
-    threading.Thread(target=run_bot_forever, name="bot", daemon=True).start()
+def start_bot_thread(watched=None):
+    threading.Thread(target=run_bot_forever, args=(watched,), name="bot", daemon=True).start()
