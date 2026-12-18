@@ -1,4 +1,3 @@
-import json
 import os
 import pathlib
 import subprocess
@@ -6,7 +5,7 @@ import sys
 
 import pytest
 
-from emgs_watch import cli
+from emgs_watch import cli, storage
 
 ROOT = pathlib.Path(__file__).parent.parent
 
@@ -76,11 +75,30 @@ def test_bot_needs_a_token(monkeypatch, capsys, no_running_forever):
 def test_one_check_for_cron(monkeypatch, site, tmp_path, capsys):
     site.results["A1234567"] = "result_issue"
     monkeypatch.setenv("EMGS_APPLICATIONS", "A1234567:IN")
-    monkeypatch.setenv("EMGS_STATE_FILE", str(tmp_path / "state.json"))
+    monkeypatch.setenv("EMGS_DB_FILE", str(tmp_path / "emgs.db"))
     assert run(monkeypatch, "--env-file", os.devnull) == 0
     assert "=== EMGS current status: …4567 (IN)" in capsys.readouterr().out  # the first check is posted
-    [entry] = json.loads((tmp_path / "state.json").read_text())["apps"].values()
+    with storage.Store(str(tmp_path / "emgs.db")) as store:
+        [entry] = store.applications().values()
     assert entry["status"].startswith("Status: Pending additional document from institution (20%)")
+
+
+def test_upgrade_imports_the_json_state_without_a_false_alert(monkeypatch, site, tmp_path, capsys):
+    """An upgrade on Coolify: the volume holds state.json from the JSON version."""
+    import shutil
+
+    for suffix in ("", ".key"):
+        shutil.copy(
+            pathlib.Path(__file__).parent / "state" / f"previous_version.json{suffix}", tmp_path / f"state.json{suffix}"
+        )
+    site.results["A1234567"] = "result_issue"
+    monkeypatch.setenv("EMGS_APPLICATIONS", "Alice=A1234567:IN")
+    monkeypatch.setenv("EMGS_STATE_FILE", str(tmp_path / "state.json"))
+    monkeypatch.setenv("EMGS_DB_FILE", str(tmp_path / "emgs.db"))
+    assert run(monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "Imported 1 saved status" in out and "Alice (…4567): no change" in out and "===" not in out
+    assert (tmp_path / "state.json.imported").exists() and (tmp_path / "emgs.db.key").exists()
 
 
 def test_test_notify_needs_a_channel(monkeypatch):
@@ -155,9 +173,9 @@ def test_loop_with_the_bot_puts_buttons_under_alerts(monkeypatch, tmp_path):
 
     started = {}
     monkeypatch.setattr(bot, "start_bot_thread", lambda watched: started.update(watched=watched))
-    monkeypatch.setattr(watcher, "watch_forever", lambda apps, state_file, interval, buttons: buttons)
+    monkeypatch.setattr(watcher, "watch_forever", lambda apps, db_file, interval, buttons, import_from: buttons)
     monkeypatch.setenv("EMGS_APPLICATIONS", "Alice=A1234567:IN")
-    monkeypatch.setenv("EMGS_STATE_FILE", str(tmp_path / "state.json"))
+    monkeypatch.setenv("EMGS_DB_FILE", str(tmp_path / "emgs.db"))
     monkeypatch.setenv("EMGS_STARTUP_MESSAGE", "true")
     assert run(monkeypatch, "--loop") is False and not started  # no bot: no buttons
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
@@ -165,4 +183,4 @@ def test_loop_with_the_bot_puts_buttons_under_alerts(monkeypatch, tmp_path):
     monkeypatch.setenv("EMGS_BOT", "true")
     assert run(monkeypatch, "--loop") is True
     [(key, app)] = started["watched"].items()
-    assert app.label == "Alice" and key == app.key(storage.load_secret(str(tmp_path / "state.json")))
+    assert app.label == "Alice" and key == app.key(storage.load_secret(str(tmp_path / "emgs.db.key")))

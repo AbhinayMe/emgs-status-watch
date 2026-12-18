@@ -9,7 +9,7 @@ Modules:
   layout        Telegram HTML for summaries, changes and history
   telegram      the Telegram Bot API
   alerts        sending an alert to every configured channel
-  storage       the state file of last-seen statuses
+  storage       the SQLite database of watched applications and last-seen statuses
   watcher       checking every application on a schedule
   bot           the /track and /status lookup bot
   cli           the command line

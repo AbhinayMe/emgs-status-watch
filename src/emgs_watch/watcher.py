@@ -8,31 +8,35 @@ from . import alerts, bot, client
 from .config import ConfigError, describe, env, fail_alert_after, startup_message_enabled
 from .layout import app_heading, render_html, what_changed
 from .parser import NO_RECORD
-from .storage import STATE_FORMAT, load_secret, load_state, save_state
+from .storage import STATE_FORMAT, Store
 
 PAUSE = 5  # seconds between applications, to go easy on the site
 
 
-def run_round(apps, state_file, announce=None, every=None, buttons=False):
+def run_round(apps, db_file, announce=None, every=None, buttons=False, import_from=None):
     """Checks every application once. Returns True if every check worked.
 
+    db_file: the SQLite database of saved statuses (see storage.py).
     announce: applications whose current status should be posted even if it
     hasn't changed (the startup message); each is removed once posted, so one
     that fails now is posted after its next successful check. An application's
     very first check is always posted too, unless startup messages are off.
     every: the check interval, mentioned in those messages.
     buttons: put the bot's result buttons (Check again, History, details) under the Telegram messages;
-    only when the bot is running, since it's what answers them."""
-    announce = set() if announce is None else announce
-    state = load_state(state_file)
-    secret = load_secret(state_file)
-    keys = {app: app.key(secret) for app in apps}
-    legacy = state.get("legacy")
-    if legacy and len(apps) == 1 and keys[apps[0]] not in state["apps"]:
-        state["apps"][keys[apps[0]]] = {"status": legacy.get("status"), "failures": legacy.get("failures", 0)}
+    only when the bot is running, since it's what answers them.
+    import_from: a JSON state file from an earlier version, carried into the database once."""
+    with Store(db_file, import_from) as store:
+        return check_all(apps, store, set() if announce is None else announce, every, buttons)
+
+
+def check_all(apps, store, announce, every, buttons):
+    keys = {app: app.key(store.secret) for app in apps}
     for app in apps:  # carry over entries saved under the old plain-hash IDs
-        if app.old_key in state["apps"] and keys[app] not in state["apps"]:
-            state["apps"][keys[app]] = state["apps"].pop(app.old_key)
+        store.rename(app.old_key, keys[app])
+    legacy = store.pop_legacy()
+    if legacy and len(apps) == 1 and store.entry(keys[apps[0]]) is None:
+        store.save_entry(keys[apps[0]], {"status": legacy.get("status"), "failures": legacy.get("failures", 0)})
+    store.sync_applications(apps, keys)
     limit = fail_alert_after()
     newly_failing, all_ok = [], True
 
@@ -40,8 +44,8 @@ def run_round(apps, state_file, announce=None, every=None, buttons=False):
         if i:
             time.sleep(PAUSE)
         now = datetime.now()
-        entry = state["apps"].setdefault(keys[app], {"status": None, "failures": 0})
-        entry["label"] = app.label  # makes the state file readable; never the passport
+        entry = store.entry(keys[app]) or {"status": None, "failures": 0}
+        entry["label"] = app.label  # makes the saved state readable; never the passport
         try:
             text = client.check_status(app)
         except ConfigError:
@@ -59,7 +63,7 @@ def run_round(apps, state_file, announce=None, every=None, buttons=False):
             if limit and not entry.get("fail_alerted") and (now - since).total_seconds() >= limit:
                 entry["fail_alerted"] = True
                 newly_failing.append((app, e, since))
-            save_state(state_file, state)
+            store.save_entry(keys[app], entry)
             continue
 
         outcome = bot.NOT_FOUND if text == NO_RECORD else bot.FOUND
@@ -114,7 +118,7 @@ def run_round(apps, state_file, announce=None, every=None, buttons=False):
                 markup=markup,
             )
         announce.discard(app)
-        save_state(state_file, state)  # save as we go, so a crash loses nothing
+        store.save_entry(keys[app], entry)  # save as we go, so a crash loses nothing
 
     if newly_failing:
         lines = "\n".join(
@@ -129,7 +133,7 @@ def run_round(apps, state_file, announce=None, every=None, buttons=False):
     return all_ok
 
 
-def watch_forever(apps, state_file, interval, buttons=False):
+def watch_forever(apps, db_file, interval, buttons=False, import_from=None):
     """The --loop mode. It never exits on its own: if it did, Docker would restart it
     and each restart would check the site again, however short the interval."""
     warned = False  # told the user about an unexpected error since the last good round
@@ -139,20 +143,20 @@ def watch_forever(apps, state_file, interval, buttons=False):
     while True:
         started = time.monotonic()
         try:
-            run_round(apps, state_file, announce, interval, buttons)
+            run_round(apps, db_file, announce, interval, buttons, import_from)
             warned = False
         except ConfigError as e:
             # Retrying won't help, so say so once and wait to be fixed and restarted.
             alerts.notify("EMGS watcher: settings problem", f"{e}\n\nNo more checks until it's fixed.")
             while True:
                 time.sleep(3600)
-        except Exception as e:  # e.g. the state folder isn't writable
+        except Exception as e:  # e.g. the data folder isn't writable
             print(
                 f"[{datetime.now():%Y-%m-%d %H:%M}] this round stopped early: {type(e).__name__}: {e}",
                 file=sys.stderr,
                 flush=True,
             )
-            if not warned:  # the usual failure warning needs a working state file
+            if not warned:  # the usual failure warning needs a working database
                 warned = True
                 alerts.notify(
                     "EMGS watcher: checks are stopping early",

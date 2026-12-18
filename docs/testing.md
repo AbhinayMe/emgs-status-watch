@@ -49,8 +49,8 @@ first replacing the name, passport, and application and document numbers.
 | `test_real_pages.py` | Golden output for the pages saved from the live site |
 | `test_client.py` | The form submission and nationality checks |
 | `test_layout.py` | Telegram layout, "What changed", History splitting |
-| `test_storage.py` | State file, damaged files, the key file |
-| `test_watcher.py` | When alerts go out, failure warnings, and that old state files send no false alerts |
+| `test_storage.py` | The SQLite database and its migrations, syncing applications, importing the old JSON file, the key file |
+| `test_watcher.py` | When alerts go out, failure warnings, that imported JSON state sends no false alerts, and that no passport reaches disk |
 | `test_bot.py` | Every bot command, button and conversation step |
 | `test_bot_polling.py` | The polling loop: offsets, skipping stale messages, back-off, surviving bad updates and crashes |
 | `test_telegram.py` | The Telegram and ntfy connections over HTTP: errors without the token, the plain-text fallback, `--telegram-ids` |
@@ -62,9 +62,11 @@ first replacing the name, passport, and application and document numbers.
 - Put the test next to the module it tests, in `tests/test_<module>.py`.
 - Test what a person would notice: the message text, whether an alert went
   out, what was saved. Don't test how the code got there.
-- For any change to what's saved or compared, add a test that a state file
-  written by the current version sends **no** alert after the change. See
-  `test_state_saved_by_the_previous_version_sends_no_alert`.
+- For any change to what's saved or compared, add a test that state saved by
+  the current version sends **no** alert after the change. See
+  `test_state_saved_by_the_previous_version_sends_no_alert`. For a schema
+  change, add a new entry to `storage.MIGRATIONS` (never edit a released one)
+  and test that a database made before it still works.
 - For a parser change, add or extend a page in `tests/pages/`, and check both
   `summarize()` and `history_parts()`.
 

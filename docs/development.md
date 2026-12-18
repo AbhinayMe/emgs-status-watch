@@ -47,7 +47,7 @@ python3 emgs_status_watch.py --env-file .env --show --history
 | Change how a message looks on Telegram | `layout.py` |
 | Add a bot command or button | `bot.py` (`Bot.handle` for commands, `Bot.tap` for buttons), `COMMANDS`, `BOT_HELP` and the `setMyCommands` menu in `run_bot` |
 | Change when alerts go out | `watcher.py` (`run_round`) |
-| Change the state file | `storage.py`, plus a migration in `run_round` and a test that an old file sends no alert |
+| Change what is saved | `storage.py`: a new entry at the end of `MIGRATIONS` (never edit a released one), plus a test that a database from before it sends no alert |
 
 Call other modules through the module (`client.check_status(...)`,
 `telegram.telegram_call(...)`, `alerts.notify(...)`), not through a name
