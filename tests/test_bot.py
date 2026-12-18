@@ -172,6 +172,54 @@ def test_broken_buttons(bot, tg):
     assert tg.sent("answerCallbackQuery")[0]["text"].startswith("This button no longer works")
 
 
+def buttons(sent):
+    """Each button's callback data, row by row."""
+    return [[b["callback_data"] for b in row] for row in sent["reply_markup"]["inline_keyboard"]]
+
+
+def test_no_record_offers_check_again_and_another_passport(bot, tg):
+    bot.handle(message("/status B7654321 NG"))
+    [sent] = tg.sent()
+    assert buttons(sent) == [["again:B7654321:NG", "track"]]  # no History or Application details
+    assert [b["text"] for b in sent["reply_markup"]["inline_keyboard"][0]] == ["🔄 Check again", "✏️ Another passport"]
+
+
+def test_no_record_after_track_has_the_same_buttons(bot, tg):
+    bot.handle(message("/track"))
+    bot.handle(message("B7654321"))
+    bot.tap(tap("cc:NG"))
+    assert buttons(tg.sent()[-1]) == [["again:B7654321:NG", "track"]]
+
+
+def test_another_passport_starts_track(bot, tg):
+    bot.tap(tap("track", chat=-200, user=9, topic=9))
+    [ask] = tg.sent()
+    assert ask["text"] == "What's the passport number?" and ask["message_thread_id"] == 9
+    assert ask["reply_markup"]["force_reply"] is True
+    assert bot.chats[(-200, 9)]["step"] == "passport"
+    bot.handle(message("A1234567", chat=-200, kind="supergroup", user=9, reply_to_bot=True, topic=9))
+    assert tg.texts()[-1].startswith("Which country issued it?")
+
+
+def test_check_again_gets_the_full_buttons_once_emgs_has_a_record(bot, tg, site):
+    bot.tap(tap("again:B7654321:NG"))
+    assert buttons(tg.sent("editMessageText")[-1]) == [["again:B7654321:NG", "track"]]
+    site.results["B7654321"] = "result_issue"
+    ready(bot)
+    bot.tap(tap("again:B7654321:NG"))
+    assert buttons(tg.sent("editMessageText")[-1]) == [
+        ["again:B7654321:NG", "hist:B7654321:NG"],
+        ["info:B7654321:NG"],
+    ]
+
+
+def test_no_record_under_a_watcher_alert_has_check_again_only(site, tg, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100")
+    b = botmod.Bot(frozenset({5}), {"f1ngerpr1nt": Application("B7654321", "NG", "Bob")})
+    b.tap(tap("wagain:f1ngerpr1nt", chat=-100))
+    assert buttons(tg.sent()[-1]) == [["wagain:f1ngerpr1nt"]]
+
+
 def test_site_down(bot, tg, monkeypatch):
     from emgs_watch import client
 
@@ -186,6 +234,7 @@ def test_site_down(bot, tg, monkeypatch):
     ready(bot)
     bot.handle(message("/status A1234567 IN"))
     assert tg.texts()[-1].startswith("I couldn't get the status from the EMGS site")
+    assert buttons(tg.sent()[-1]) == [["again:A1234567:IN"]]  # just Check again
 
 
 def test_formatting_refused_sends_plain_text(bot, tg):

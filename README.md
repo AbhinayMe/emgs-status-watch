@@ -167,6 +167,13 @@ the status at a glance (percentage, open issues, last update). It's looked up
 fresh, counts toward the 30-second wait, and is never saved or logged. In a
 group, everyone in it can read the reply, name and application number included.
 
+History and Application details appear only when EMGS has the application.
+When it has no record, the reply has **🔄 Check again** (a new application can
+take a few days to show up) and **✏️ Another passport**, which starts `/track`
+so you can enter a different number or country. When the EMGS site can't be
+reached, the reply has only Check again. Once a Check again finds the
+application, the full set of buttons appears.
+
 - **In a private chat** with the bot, the `/status` can be left out:
   `A1234567 IN` is enough. `/start` or `/help` shows how to use it, and
   `/cancel` stops a `/track` in progress (one left for 10 minutes is dropped).
@@ -193,7 +200,8 @@ group, everyone in it can read the reply, name and application number included.
   your private chat's ID is your own user ID).
 - **Buttons on the watcher's own messages.** With `EMGS_BOT=true` in `--loop`
   mode, the startup status and each change alert in your alerts chat also get
-  **🔄 Check again**, **📜 History** and **🪪 Application details**. They reply under the alert (which stays
+  **🔄 Check again**, **📜 History** and **🪪 Application details** (only Check
+  again when EMGS has no record). They reply under the alert (which stays
   as it was) with the status or history looked up fresh, and never change what
   the watcher has saved, so they can't cause or hide a change alert. These
   buttons name the application by its fingerprint in the state file, not its
