@@ -207,7 +207,7 @@ def again_button(app, outcome=FOUND):
 
 def watched_buttons(key, outcome=FOUND):
     """The same buttons, under the watcher's own messages. These name the application
-    by its fingerprint in the state file, never its passport number: the alerts
+    by its saved fingerprint, never its passport number: the alerts
     chat may have other members, and button data travels with the message. The
     watcher's passports come from its settings, so there's no Another passport."""
     return result_buttons(f"wagain:{key}", f"whist:{key}", f"winfo:{key}", outcome)

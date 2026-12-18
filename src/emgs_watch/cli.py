@@ -41,10 +41,14 @@ How often:
   EMGS_FAIL_ALERT_AFTER   Warn once when a passport's checks have kept failing
                           this long, e.g. 3h, 12h. Default: 6h. 0 = never warn.
 
-Other:
-  EMGS_STATE_FILE     Where last-seen statuses are kept
-                      (default: ~/.emgs_status_state.json). A random key for
-                      its passport fingerprints is kept next to it, in .key.
+Saved state:
+  EMGS_DB_FILE        The SQLite database of watched applications and their
+                      last-seen statuses (default: ~/.emgs_status.db). A random
+                      key for its passport fingerprints is kept next to it, in
+                      .key. No passport number is saved in either.
+  EMGS_STATE_FILE     The JSON state file earlier versions used (default:
+                      ~/.emgs_status_state.json). If it exists, it's imported
+                      into the database once and renamed .imported.
 
 Usage:
   python3 emgs_status_watch.py                 check once (use with cron)
@@ -71,6 +75,7 @@ counted as a change; if checks keep failing, one warning is sent.
 import argparse
 import os
 import signal
+import sqlite3
 import sys
 import time
 
@@ -87,7 +92,7 @@ from .config import (
     load_env_file,
     startup_message_enabled,
 )
-from .storage import load_secret
+from .storage import Store
 
 
 def main():
@@ -152,7 +157,8 @@ def main():
             return bot.run_bot_forever()
         apps = load_applications()
         alerts.check_alert_settings()
-        state_file = os.path.expanduser(env("EMGS_STATE_FILE", "~/.emgs_status_state.json"))
+        db_file = os.path.expanduser(env("EMGS_DB_FILE", "~/.emgs_status.db"))
+        state_file = os.path.expanduser(env("EMGS_STATE_FILE", "~/.emgs_status_state.json"))  # to import
 
         if args.test_notify:
             if not (alerts.telegram_enabled() or alerts.ntfy_enabled()):
@@ -192,29 +198,29 @@ def main():
             print("Note: no Telegram or ntfy settings, so changes are only printed here.", file=sys.stderr, flush=True)
 
         if not args.loop:  # e.g. from cron: no startup message, but first checks are posted
-            return 0 if watcher.run_round(apps, state_file) else 1
+            return 0 if watcher.run_round(apps, db_file, import_from=state_file) else 1
     except ConfigError as e:
         print(e, file=sys.stderr)
         return 2
     buttons = False
     if with_bot:
         # The bot answers the buttons under the watcher's messages; they name each
-        # application by its state-file fingerprint, never the passport.
+        # application by its saved fingerprint, never the passport.
         watched = None
         try:
-            secret = load_secret(state_file)
-            watched = {app.key(secret): app for app in apps}
+            with Store(db_file, state_file) as store:
+                watched = {app.key(store.secret): app for app in apps}
             buttons = True
-        except OSError as e:  # the watcher reports this itself, at each round
-            print(f"(no buttons under alerts: couldn't read the state key: {e})", file=sys.stderr, flush=True)
+        except (OSError, sqlite3.Error) as e:  # the watcher reports this itself, at each round
+            print(f"(no buttons under alerts: couldn't open the database: {e})", file=sys.stderr, flush=True)
         bot.start_bot_thread(watched)
-    return watcher.watch_forever(apps, state_file, interval, buttons)
+    return watcher.watch_forever(apps, db_file, interval, buttons, state_file)
 
 
 def stop(signum, frame):
     # Docker sends SIGTERM to stop the container. As its main process, Python
     # would otherwise ignore it and be force-killed after a 10-second wait.
-    # State files are replaced atomically, so stopping mid-round is safe.
+    # Each save is one SQLite transaction, so stopping mid-round is safe.
     print("Stopping.", flush=True)
     sys.exit(0)
 
@@ -227,6 +233,6 @@ def run():
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(130)
-    except (RuntimeError, OSError) as e:  # network, Telegram or file errors in one-off commands
+    except (RuntimeError, OSError, sqlite3.Error) as e:  # network, Telegram, file or database errors
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)

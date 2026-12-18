@@ -1,5 +1,6 @@
 FROM python:3.13-alpine
 ENV PYTHONUNBUFFERED=1 \
+    EMGS_DB_FILE=/data/emgs.db \
     EMGS_STATE_FILE=/data/state.json \
     TZ=Asia/Kuala_Lumpur \
     PYTHONPATH=/app

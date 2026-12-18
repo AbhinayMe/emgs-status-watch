@@ -40,7 +40,8 @@ def clean_env(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def private_state_file(monkeypatch, tmp_path):
-    """A state file of the test's own, never the default in the home folder."""
+    """A database and old state file of the test's own, never the defaults in the home folder."""
+    monkeypatch.setenv("EMGS_DB_FILE", str(tmp_path / "default.db"))
     monkeypatch.setenv("EMGS_STATE_FILE", str(tmp_path / "default-state.json"))
 
 

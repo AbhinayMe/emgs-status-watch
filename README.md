@@ -74,6 +74,8 @@ All settings are environment variables (see `.env.example`):
 | `EMGS_STARTUP_MESSAGE` | `true` | `true`: post current statuses when the watcher starts; `false`: change alerts only |
 | `EMGS_BOT` | `false` | `true`: the bot also answers status lookups (see [Status lookup bot](#status-lookup-bot-optional)) |
 | `EMGS_BOT_CHATS` | `123456789, -1001234567890` | optional: the only chat IDs the bot answers; empty = anyone |
+| `EMGS_DB_FILE` | `/data/emgs.db` | where saved statuses are kept (SQLite). Default `~/.emgs_status.db`; already set in the Docker image, so leave it alone there |
+| `EMGS_STATE_FILE` | `/data/state.json` | the JSON file versions before SQLite used; imported once if it exists. Also preset in the Docker image |
 
 In each application entry:
 - **label** (optional): a name for the alerts.
@@ -204,7 +206,7 @@ application, the full set of buttons appears.
   again when EMGS has no record). They reply under the alert (which stays
   as it was) with the status or history looked up fresh, and never change what
   the watcher has saved, so they can't cause or hide a change alert. These
-  buttons name the application by its fingerprint in the state file, not its
+  buttons name the application by its saved fingerprint, not its
   passport number, so other members of the group can't read it from them. They
   work only in `TELEGRAM_CHAT_ID` (whatever `EMGS_BOT_CHATS` says) and only for
   applications still in `EMGS_APPLICATIONS`. Without the bot, alerts have no
@@ -219,14 +221,19 @@ application, the full set of buttons appears.
 
 Pick whichever suits you. In every case:
 
-- Last-seen statuses are kept between restarts. The state file holds no passport
-  numbers: each passport is identified by a fingerprint made with a random key
-  kept in a separate `.key` file next to it. Someone who gets the state file
-  alone can't match it to a passport, but anyone with both files could, so keep
-  the folder private (the Docker setup keeps both in the `emgs-data` volume).
+- Watched applications and their last-seen statuses are kept between restarts
+  in a small SQLite database (`EMGS_DB_FILE`; `/data/emgs.db` in Docker). It
+  holds no passport numbers: each passport is identified by a fingerprint made
+  with a random key kept in a separate `.key` file next to it. Someone who gets
+  the database alone can't match it to a passport, but anyone with both files
+  could, so keep the folder private (the Docker setup keeps both in the
+  `emgs-data` volume).
+- Upgrading from a version that used `state.json` needs nothing from you: on
+  first start its statuses and key are imported into the database, with no
+  change alerts, and the old file is kept as `state.json.imported`.
 - Adding a passport later is safe: its current status is posted on its first
   check, and from then on it's watched like the others.
-- If the state file is ever damaged, it's set aside and the watcher starts
+- If an old `state.json` is damaged, it's set aside and the watcher starts
   fresh, without false alerts.
 - A settings mistake (e.g. a wrong nationality code) sends one notice and then
   pauses checks until you fix it, rather than crashing and restarting.
@@ -331,9 +338,18 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
   variables, then **Redeploy**. A plain restart doesn't pick up new values.
 - **Get code updates:** click **Redeploy**. A public repository isn't watched
   for new commits unless you add a webhook.
-- Statuses are kept in the `emgs-data` volume, so redeploys don't cause false
-  "changed" alerts. Each start does post the current statuses once (turn that
-  off with `EMGS_STARTUP_MESSAGE=false`).
+- **Storage volume.** The compose file mounts a named volume, `emgs-data`, at
+  `/data`. Coolify creates it on the first deploy and keeps it across redeploys:
+  you can see it under the resource's **Persistent Storage** (as
+  `…_emgs-data` → `/data`). Don't delete it. It holds the database
+  `/data/emgs.db` and its key `/data/emgs.db.key`, so redeploys don't cause
+  false "changed" alerts. Each start does post the current statuses once (turn
+  that off with `EMGS_STARTUP_MESSAGE=false`).
+- **Upgrading from the JSON version.** No changes in Coolify: the same volume is
+  used. The first start after the upgrade logs `Imported N saved status(es)
+  from /data/state.json into /data/emgs.db`, sends no change alerts, and leaves
+  `/data/state.json.imported` behind as a backup. See
+  [docs/operations.md](docs/operations.md#back-up-and-restore-state) for backups.
 - Coolify may show the status as **Running (unknown)**: the container has no
   health check because it isn't a website. The logs show the real state.
 
@@ -384,7 +400,7 @@ The code is a small package in `src/emgs_watch`, one module per job:
 | `layout.py` | Telegram layout: statuses, "What changed" and History as Telegram HTML |
 | `telegram.py` | The Telegram Bot API |
 | `alerts.py` | Sends an alert to every configured channel (Telegram, ntfy, desktop) |
-| `storage.py` | The state file of last-seen statuses, and its fingerprint key |
+| `storage.py` | The SQLite database of applications and last-seen statuses, its fingerprint key, and the import of the old JSON state file |
 | `watcher.py` | Checks every application on a schedule and alerts on changes |
 | `bot.py` | The `/track` and `/status` lookup bot |
 | `cli.py` | The command line (`--loop`, `--show`, `--bot`…) |

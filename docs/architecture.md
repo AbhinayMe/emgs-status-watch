@@ -35,7 +35,7 @@ flowchart LR
     client -->|"GET form, POST lookup (one at a time)"| emgs[(EMGS site)]
     telegram -->|Bot API| tg[(Telegram)]
     alerts -->|optional| ntfy[(ntfy)]
-    storage --> state[("/data/state.json + state.json.key")]
+    storage --> state[("/data/emgs.db + emgs.db.key")]
 ```
 
 | Module | Job |
@@ -47,7 +47,7 @@ flowchart LR
 | `layout.py` | Formats summaries, "What changed" and History as Telegram HTML |
 | `telegram.py` | Calls the Bot API; resends as plain text if Telegram rejects the HTML |
 | `alerts.py` | Sends one alert to every configured channel; a failing channel never stops the others |
-| `storage.py` | Reads and writes the state file and its fingerprint key |
+| `storage.py` | The SQLite database of applications and saved statuses, its fingerprint key, and the one-time import of the old JSON state file |
 | `watcher.py` | `run_round()` checks every application once; `watch_forever()` repeats it |
 | `bot.py` | `/status`, `/track`, the country buttons, Check again, History and Application details (also under the watcher's alerts) |
 | `cli.py` | Command-line flags, exit codes and SIGTERM handling |
@@ -95,48 +95,81 @@ summary quietly, with no change alert.
 |---|---|---|
 | Passport numbers | Environment only (`EMGS_APPLICATIONS`) | Never written to disk or logs. Alerts show the last 4 characters at most |
 | Applicant name, application and document numbers | The result page | Left out of the summary, alerts and History, and never saved. Sent only when someone taps **Application details**, as a reply in that chat (the travel document number masked). `--show --raw` prints them locally |
-| Last-seen summary per application | `state.json` | Yes, keyed by an HMAC fingerprint of passport + nationality |
-| Fingerprint key | `state.json.key` (mode 600) | Yes, random, created on first run |
+| Watched applications and their last-seen summaries | `emgs.db` (SQLite, mode 600) | Yes, keyed by an HMAC fingerprint of passport + nationality, with the label, nationality code and Telegram topic. No passport number |
+| Fingerprint key | `emgs.db.key` (mode 600) | Yes, random, created on first run (or carried over from `state.json.key`) |
 | Bot lookups | Telegram button data only | The bot itself saves nothing. Check again, History and Application details carry the passport in the button's `callback_data` |
-| Buttons on watcher alerts | Telegram button data only | They carry the application's state-file fingerprint (`wagain:<key>`, `whist:<key>`, `winfo:<key>`), never the passport. The bot maps it back using the configured applications, only in `TELEGRAM_CHAT_ID`. Tapping them never touches `state.json` |
+| Buttons on watcher alerts | Telegram button data only | They carry the application's saved fingerprint (`wagain:<key>`, `whist:<key>`, `winfo:<key>`), never the passport. The bot maps it back using the configured applications, only in `TELEGRAM_CHAT_ID`. Tapping them never touches the database |
 
-### State file format
+### The database
 
-```json
-{
-  "apps": {
-    "<20-hex HMAC fingerprint>": {
-      "status": "Status: ... (45%)\n...",
-      "format": 2,
-      "label": "Alice",
-      "failures": 0,
-      "checked_at": "2026-12-16T13:00:00",
-      "changed_at": "2026-12-10T09:00:00"
-    }
-  }
-}
-```
+`emgs.db` is a SQLite file (standard library `sqlite3`, so still nothing to
+install). Its schema version is SQLite's `PRAGMA user_version`; `storage.py`
+holds a list of migrations and runs, in one transaction each, any a database
+hasn't had yet. A database from a newer version is refused rather than
+guessed at.
 
-While checks are failing, `failures` counts them and `failing_since` and
-`fail_alerted` are added; the next good check removes them.
+**`applications`**: one row per application ever watched.
 
-`format: 2` means `status` is a summary. When the watcher meets an older file,
-it upgrades it quietly, without alerts:
+| Column | Meaning |
+|---|---|
+| `key` | Primary key: 20-hex HMAC fingerprint of passport + nationality |
+| `nationality`, `label`, `topic` | From `EMGS_APPLICATIONS` (nationality is NULL for a row only known from an import) |
+| `source` | Where it came from: `env` (`EMGS_APPLICATIONS`) |
+| `active` | 1 while it's listed; 0 once it's taken off the list. The status is kept, so listing it again sends no alert |
+| `status`, `format` | The last-seen summary; `format = 2` means it is a summary, not the whole page |
+| `failures`, `failing_since`, `fail_alerted` | Failed checks in a row, and whether the one warning went out |
+| `checked_at`, `changed_at`, `created_at` | Times, Malaysia time, ISO 8601 |
 
-- the single-passport file (no `apps` key);
-- entries keyed by a plain SHA-256 hash;
-- entries without `format`, which held the whole page.
+**`meta`**: name/value pairs, such as `json_import` (when and from where the
+old JSON file was imported).
 
-A damaged file is moved aside as `state.json.broken-<time>`, and the watcher
-starts fresh. No change alerts go out, but each application's current status
-is posted once, as on a first check (unless `EMGS_STARTUP_MESSAGE=false`). The saved summary is plain text, never
-Telegram HTML, so a change to the message layout can never cause a change
-alert.
+Each round, the watcher syncs `EMGS_APPLICATIONS` into `applications`, then
+reads and saves each row as it goes (one transaction per save). Passport
+numbers still come only from `EMGS_APPLICATIONS`: the database never holds
+one, by the person's decision, until R6 adds encryption.
+
+### Upgrading from the JSON state file
+
+Versions before R3 kept statuses in `state.json` (and its key in
+`state.json.key`). On first start, if the database has never imported one and
+`EMGS_STATE_FILE` exists:
+
+1. `state.json.key` is copied to `emgs.db.key`, so every fingerprint still
+   matches;
+2. each entry becomes a row, with its `format` marker kept, so the usual
+   upgrade rules apply and nothing looks like a change;
+3. the file is renamed `state.json.imported` (kept, not deleted) and the import
+   is recorded in `meta`, so it never runs twice.
+
+The old shapes of that file are still understood: the single-passport file
+(no `apps` key), entries keyed by a plain SHA-256 hash, and entries without
+`format`, which held the whole page. A damaged file is moved aside as
+`state.json.broken-<time>` and nothing is imported: no change alerts go out,
+but each application's current status is posted once, as on a first check
+(unless `EMGS_STARTUP_MESSAGE=false`).
+
+The saved summary is plain text, never Telegram HTML, so a change to the
+message layout can never cause a change alert.
+
+### Planned next (not built yet)
+
+The schema is laid out so these add tables or columns without reshaping what
+is there:
+
+- **R4, "Notify me when this changes"**: a `subscriptions` table
+  (`chat_id`, `topic`, `app_key` referencing `applications.key`, `created_at`;
+  primary key `chat_id, app_key`). Many chats can follow one application, which
+  is still checked once per round. Bot-added applications get `source = 'bot'`.
+- **R5, `/mine` and `/forget`**: `/mine` lists a chat's subscriptions;
+  `/forget` deletes them, and then any `bot` application nobody follows.
+- **R6, passports encrypted at rest**: a `passport_enc` column for bot-added
+  applications, so the watcher can check them without `EMGS_APPLICATIONS`.
 
 ## Key decisions
 
 - **Standard library only.** The image needs no package installs, and there
-  are no dependencies to update or to break.
+  are no dependencies to update or to break. That's also why storage is
+  SQLite (`sqlite3` ships with Python) rather than a database server.
 - **One lookup at a time, with a 5-second pause between applications, a
   10-minute minimum interval and a 30-second wait per bot chat.** This keeps
   the load on the EMGS site low. The biggest risk to the project is EMGS
@@ -152,5 +185,5 @@ alert.
   check sends one notice, then waits to be fixed. A settings error found at
   startup exits with code 2, so Docker restarts it and the error repeats in the
   logs.
-- **SIGTERM exits at once.** State files are replaced atomically, so stopping
+- **SIGTERM exits at once.** Each save is one SQLite transaction, so stopping
   mid-round loses nothing.
