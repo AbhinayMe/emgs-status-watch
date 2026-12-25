@@ -4,7 +4,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import alerts, bot, client
+from . import alerts, bot, client, health
 from .config import ConfigError, describe, env, fail_alert_after, startup_message_enabled
 from .layout import app_heading, render_html, what_changed
 from .parser import NO_RECORD
@@ -43,6 +43,7 @@ def check_all(apps, store, announce, every, buttons):
     for i, app in enumerate(apps):
         if i:
             time.sleep(PAUSE)
+        health.beat("watcher")
         now = datetime.now()
         entry = store.entry(keys[app]) or {"status": None, "failures": 0}
         entry["label"] = app.label  # makes the saved state readable; never the passport
@@ -142,11 +143,13 @@ def watch_forever(apps, db_file, interval, buttons=False, import_from=None):
     announce = set(apps) if startup_message_enabled() else set()
     while True:
         started = time.monotonic()
+        health.beat("watcher")
         try:
             run_round(apps, db_file, announce, interval, buttons, import_from)
             warned = False
         except ConfigError as e:
             # Retrying won't help, so say so once and wait to be fixed and restarted.
+            health.beat("watcher", 0)
             alerts.notify("EMGS watcher: settings problem", f"{e}\n\nNo more checks until it's fixed.")
             while True:
                 time.sleep(3600)
@@ -164,4 +167,6 @@ def watch_forever(apps, db_file, interval, buttons=False, import_from=None):
                     "You'll get no more of these until a round works again.",
                 )
         # Keep a steady rhythm: the time spent checking counts toward the wait.
-        time.sleep(max(60, interval - (time.monotonic() - started)))
+        wait = max(60, interval - (time.monotonic() - started))
+        health.beat("watcher", wait + health.STEP)
+        time.sleep(wait)

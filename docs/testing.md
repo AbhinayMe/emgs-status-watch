@@ -55,6 +55,7 @@ first replacing the name, passport, and application and document numbers.
 | `test_bot_polling.py` | The polling loop: offsets, skipping stale messages, back-off, surviving bad updates and crashes |
 | `test_telegram.py` | The Telegram and ntfy connections over HTTP: errors without the token, the plain-text fallback, `--telegram-ids` |
 | `test_alerts.py` | Sending to each channel, and fallbacks |
+| `test_health.py` | Heartbeats, `--healthcheck`, and the unhealthy and recovery alerts |
 | `test_cli.py` | Flags, exit codes, SIGTERM, both ways of starting |
 
 ## Writing a new test
