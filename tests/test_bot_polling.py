@@ -151,7 +151,7 @@ def test_run_bot_forever_restarts_after_a_crash(monkeypatch, sleeps, capsys):
 
     runs = []
 
-    def run_bot(watched=None):
+    def run_bot(watched=None, **kwargs):
         runs.append(1)
         if len(runs) == 1:
             raise RuntimeError("bad settings")

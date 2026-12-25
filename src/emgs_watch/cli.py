@@ -34,6 +34,15 @@ in one line; the bot replies with the status):
   EMGS_BOT_CHATS      Optional: the chat IDs the bot answers, comma-separated.
                       Empty: it answers anyone who messages it.
 
+"Notify me" (in --loop mode with EMGS_BOT=true): a 🔔 button under results in
+private chats; the watcher then checks that application every round and
+messages that chat when it changes:
+  EMGS_PASSPORT_KEY   Turns it on: the key that encrypts the passport numbers it
+                      stores (make one with --new-passport-key). Keep it secret
+                      and keep it: without it, stored passports can't be read.
+  EMGS_NOTIFY_PER_CHAT  Applications one chat can follow (default 5).
+  EMGS_NOTIFY_MAX     Applications followed through the bot in all (default 200).
+
 How often:
   EMGS_CHECK_INTERVAL     Time between checks in --loop mode, e.g. 15m, 30m, 1h,
                           6h, 1d (a plain number means minutes). Default: 1h.
@@ -58,6 +67,7 @@ Usage:
   python3 emgs_status_watch.py --telegram-ids  list chats and topics your bot has seen
   python3 emgs_status_watch.py --test-notify   send a test alert to every channel
   python3 emgs_status_watch.py --bot           only run the lookup bot
+  python3 emgs_status_watch.py --new-passport-key  print a new EMGS_PASSPORT_KEY
   Add --env-file .env to any of these to read settings from a .env file.
 
 Each check submits the public "Track My Application" form, which includes
@@ -79,7 +89,7 @@ import sqlite3
 import sys
 import time
 
-from . import alerts, bot, client, telegram, watcher
+from . import alerts, bot, client, secrets_box, telegram, watcher
 from .applications import has_applications, load_applications
 from .config import (
     ConfigError,
@@ -90,6 +100,8 @@ from .config import (
     env,
     fail_alert_after,
     load_env_file,
+    notify_max,
+    notify_per_chat,
     startup_message_enabled,
 )
 from .storage import Store
@@ -124,6 +136,9 @@ def main():
         help="only run the Telegram lookup bot (no watching); --loop with EMGS_BOT=true runs both",
     )
     ap.add_argument(
+        "--new-passport-key", action="store_true", help="print a new random key for EMGS_PASSPORT_KEY, and exit"
+    )
+    ap.add_argument(
         "--env-file",
         metavar="PATH",
         help="read settings from a .env file (quoted or not); settings already in the environment win",
@@ -137,6 +152,10 @@ def main():
             print(e, file=sys.stderr)
             return 2
 
+    if args.new_passport_key:
+        print(secrets_box.new_key())
+        return 0
+
     if args.list_nationalities:
         page, _ = client.get_form_page(client.http_opener())
         for code, name in sorted(client.nationalities(page).items(), key=lambda kv: kv[1]):
@@ -148,14 +167,17 @@ def main():
         return 0
 
     try:
-        if args.bot or (args.loop and bot_enabled() and not has_applications()):
+        # Notify me: the watcher checks what people follow, so it runs even with no
+        # applications of its own.
+        notify = args.loop and bot_enabled() and secrets_box.passport_key() is not None
+        if args.bot or (args.loop and bot_enabled() and not has_applications() and not notify):
             if not alerts.telegram_enabled():
                 raise ConfigError("The bot needs TELEGRAM_BOT_TOKEN.")
             bot_allowed_chats()  # report bad values now
             if not args.bot:
                 print("No applications to watch (EMGS_APPLICATIONS is empty), so only the bot is running.", flush=True)
             return bot.run_bot_forever()
-        apps = load_applications()
+        apps = load_applications() if has_applications() or not notify else []
         alerts.check_alert_settings()
         db_file = os.path.expanduser(env("EMGS_DB_FILE", "~/.emgs_status.db"))
         state_file = os.path.expanduser(env("EMGS_STATE_FILE", "~/.emgs_status_state.json"))  # to import
@@ -189,8 +211,13 @@ def main():
         with_bot = args.loop and bot_enabled()
         if with_bot:
             bot_allowed_chats()
+        if notify:
+            notify_per_chat()  # report bad values now
+            notify_max()
         print(
-            f"Watching {len(apps)} application(s): {', '.join(a.name for a in apps)}"
+            f"Watching {len(apps)} application(s)"
+            + (f": {', '.join(a.name for a in apps)}" if apps else "")
+            + (" and any that people follow through the bot (Notify me)" if notify else "")
             + (f", checking every {describe(interval)}" if interval else ""),
             flush=True,
         )
@@ -213,7 +240,7 @@ def main():
             buttons = True
         except (OSError, sqlite3.Error) as e:  # the watcher reports this itself, at each round
             print(f"(no buttons under alerts: couldn't open the database: {e})", file=sys.stderr, flush=True)
-        bot.start_bot_thread(watched)
+        bot.start_bot_thread(watched, db_file, interval)
     return watcher.watch_forever(apps, db_file, interval, buttons, state_file)
 
 

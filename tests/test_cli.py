@@ -172,7 +172,11 @@ def test_loop_with_the_bot_puts_buttons_under_alerts(monkeypatch, tmp_path):
     from emgs_watch import bot, storage, watcher
 
     started = {}
-    monkeypatch.setattr(bot, "start_bot_thread", lambda watched: started.update(watched=watched))
+    monkeypatch.setattr(
+        bot,
+        "start_bot_thread",
+        lambda watched, db_file=None, every=None: started.update(watched=watched, db_file=db_file),
+    )
     monkeypatch.setattr(watcher, "watch_forever", lambda apps, db_file, interval, buttons, import_from: buttons)
     monkeypatch.setenv("EMGS_APPLICATIONS", "Alice=A1234567:IN")
     monkeypatch.setenv("EMGS_DB_FILE", str(tmp_path / "emgs.db"))

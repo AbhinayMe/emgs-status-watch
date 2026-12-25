@@ -6,11 +6,12 @@ import threading
 import time
 from datetime import datetime
 
-from . import client, telegram
+from . import client, secrets_box, telegram
 from .applications import Application
-from .config import bot_allowed_chats, env
+from .config import bot_allowed_chats, describe, env, notify_max, notify_per_chat
 from .layout import app_heading, details_html, escape, flag, history_html, render_html
 from .parser import NO_RECORD, details, history_parts
+from .storage import Store
 
 BOT_COOLDOWN = 30  # seconds a chat waits between lookups, to go easy on the site
 BOT_STALE = 10 * 60  # messages older than this (sent while it was down) are skipped
@@ -29,7 +30,26 @@ BOT_HELP = (
     "number and type). If EMGS has no record, you can check again or try another "
     "passport. Passport numbers aren't saved or logged."
 )
-COMMANDS = ("", "/start", "/help", "/status", "/track", "/cancel", "/country_code", "/country_list")
+# The help when "Notify me" is on: what's stored, and how to stop.
+BOT_HELP_NOTIFY = (
+    "I look up EMGS visa application statuses, and can watch one for you.\n\n"
+    "/track: I'll ask for the passport number, then the country.\n"
+    "/status A1234567 IN: the same in one line (the country can also be its name, "
+    "e.g. India). In a private chat you can leave out /status.\n"
+    "/cancel: stop a /track you've started.\n"
+    "/mine: the applications I'm watching for you, each with a Stop button.\n"
+    "/forget: stop them all and delete what I stored for you.\n"
+    "/country_code India: the two-letter code EMGS uses for a country.\n"
+    "/country_list: every country with its code.\n\n"
+    "Each result has Check again, History and Application details buttons. In this "
+    "private chat it also has 🔔 Notify me: I then check every {every} and message "
+    "you here only when something changes.\n\n"
+    "Privacy: a lookup saves nothing. Only when you tap Notify me do I store that "
+    "passport number, encrypted, with your chat, so I can check it for you. Stop it, "
+    "or send /forget, and it's deleted. The code is open source: "
+    "github.com/AbhinayMe/emgs-status-watch"
+)
+COMMANDS = ("", "/start", "/help", "/status", "/track", "/cancel", "/country_code", "/country_list", "/mine", "/forget")
 LOOKUP = re.compile(r"^(?P<pp>[A-Za-z0-9]{5,16})\s*[:\s,]\s*(?P<nat>[A-Za-z][A-Za-z .'()-]*)$")
 
 
@@ -248,10 +268,15 @@ def bot_history(app):
 class Bot:
     """Answers lookups: /status in one line, or /track step by step."""
 
-    def __init__(self, allowed=frozenset(), watched=None):
+    def __init__(self, allowed=frozenset(), watched=None, db_file=None, every=None):
         self.allowed = allowed
         # The watcher's applications by fingerprint, for the buttons under its messages.
         self.watched = watched or {}
+        # "Notify me" needs the watcher's database (it does the checking) and the
+        # key that encrypts stored passports; without both it's off.
+        self.db_file = db_file
+        self.key = secrets_box.passport_key() if db_file else None
+        self.every = every
         self.countries = Countries()
         self.last_lookup = {}  # chat ID -> when it last looked something up
         self.chats = {}  # (chat ID, user ID) -> a /track conversation in progress
@@ -321,7 +346,11 @@ class Bot:
             self.chats.pop(key, None)
             self.reply(msg, "OK, stopped. Send /track to start again.")
         elif command in ("/start", "/help") or (command == "/status" and not rest.strip()):
-            self.reply(msg, BOT_HELP)
+            self.reply(msg, self.help_text())
+        elif command == "/mine":
+            self.show_mine(msg)
+        elif command == "/forget":
+            self.forget(msg)
         elif command == "/country_code":
             self.reply(msg, country_code_reply(self.countries, rest), html=True)
         elif command == "/country_list":
@@ -338,7 +367,7 @@ class Bot:
             if self.wait_reply(msg, chat["id"]):
                 return
             text, markup = bot_answer(rest, self.countries)
-            self.reply(msg, text, markup, html=True)
+            self.reply(msg, text, self.with_notify(msg, markup), html=True)
 
     def start_track(self, msg, key):
         """Starts /track: asks for the passport number."""
@@ -383,7 +412,7 @@ class Bot:
         del self.chats[key]
         app = Application(conv["passport"], code)
         text, outcome = bot_lookup(app)
-        self.reply(msg, text, again_button(app, outcome), html=True)
+        self.reply(msg, text, self.with_notify(msg, again_button(app, outcome)), html=True)
 
     def country_buttons(self):
         try:
@@ -416,6 +445,10 @@ class Bot:
             note, work = self.tap_history(msg, chat_id, data)
         elif data.startswith("info:"):
             note, work = self.tap_details(msg, chat_id, data)
+        elif data.startswith("sub:"):
+            note, work = self.tap_follow(msg, chat_id, data)
+        elif data.startswith("unsub:"):
+            note, work = self.tap_unfollow(msg, chat_id, data[6:])
         elif data == "track":  # Another passport, under a "no record" reply
             note, work = "", lambda: self.start_track(msg, (chat_id, sender.get("id")))
         try:
@@ -479,7 +512,7 @@ class Bot:
             self.edit(
                 msg,
                 f"{text}\n\n<i>Checked again {datetime.now():%d/%m/%Y %H:%M}</i>",
-                again_button(app, outcome),
+                self.with_notify(msg, again_button(app, outcome)),
                 html=True,
             )
 
@@ -537,6 +570,180 @@ class Bot:
 
         return "Checking…", post_status
 
+    # --- Notify me (subscriptions)
+
+    @property
+    def notify_on(self):
+        return self.key is not None
+
+    def help_text(self):
+        if not self.notify_on:
+            return BOT_HELP
+        every = describe(self.every).replace("1 ", "", 1) if self.every else "hour"
+        return BOT_HELP_NOTIFY.format(every=every)
+
+    def store(self):
+        return Store(self.db_file)
+
+    def with_notify(self, msg, markup):
+        """Adds the Notify me button (or Stop notifications, if this chat already
+        follows it) under a result in a private chat. The application comes from
+        the result's Check again button."""
+        if not (self.notify_on and markup and (msg.get("chat") or {}).get("type") == "private"):
+            return markup
+        again = markup["inline_keyboard"][0][0]["callback_data"]
+        if not again.startswith("again:"):
+            return markup
+        _, passport, code = again.split(":")
+        app = Application(passport, code)
+        try:
+            with self.store() as store:
+                key = app.key(store.secret)
+                followed = key in {r["key"] for r in store.following(msg["chat"]["id"])}
+        except Exception as e:  # never lose the result over this
+            print(
+                f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't read subscriptions: {e}", file=sys.stderr, flush=True
+            )
+            return markup
+        button = (
+            {"text": "🔕 Stop notifications", "callback_data": f"unsub:{key}"}
+            if followed
+            else {"text": "🔔 Notify me when this changes", "callback_data": f"sub:{passport}:{code}"}
+        )
+        return {"inline_keyboard": markup["inline_keyboard"] + [[button]]}
+
+    def swap_notify(self, msg, button):
+        """Replaces the last row of a result's buttons (Notify me / Stop) in place."""
+        rows = ((msg.get("reply_markup") or {}).get("inline_keyboard") or [])[:-1]
+        try:
+            telegram.telegram_call(
+                "editMessageReplyMarkup",
+                {
+                    "chat_id": msg["chat"]["id"],
+                    "message_id": msg["message_id"],
+                    "reply_markup": {"inline_keyboard": rows + [[button]]},
+                },
+            )
+        except RuntimeError as e:
+            if "not modified" not in str(e):
+                print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't update the buttons: {e}", file=sys.stderr)
+
+    def tap_follow(self, msg, chat_id, data):
+        """🔔 Notify me: stores the passport (encrypted) and this chat, so the
+        watcher checks it each round and messages here when it changes."""
+        if not self.notify_on:
+            return "Notifications aren't available on this bot.", None
+        if (msg.get("chat") or {}).get("type") != "private":
+            return "Notifications work in a private chat with me.", None
+        _, passport, code = (data.split(":") + ["", ""])[:3]
+        if not (re.fullmatch(r"[A-Z0-9]{5,16}", passport) and re.fullmatch(r"[A-Z]{2}", code)):
+            return "This button no longer works. Send /track to look it up again.", None
+        app = Application(passport, code)
+        with self.store() as store:
+            key = app.key(store.secret)
+            mine = [r["key"] for r in store.following(chat_id)]
+            if key in mine:
+                self.swap_notify(msg, {"text": "🔕 Stop notifications", "callback_data": f"unsub:{key}"})
+                return "You're already getting notifications for this one.", None
+            if len(mine) >= notify_per_chat():
+                return f"You can follow up to {notify_per_chat()} applications. Send /mine to stop one first.", None
+            watched = {r["key"] for r in store.bot_applications()}
+            if key not in watched and store.count_followed() >= notify_max():
+                return "Sorry, I'm watching as many applications as I can right now. Please try again later.", None
+            store.follow(chat_id, key, code, secrets_box.seal(self.key, passport, key))
+        every = describe(self.every) if self.every else "hour"
+
+        def confirm():
+            self.swap_notify(msg, {"text": "🔕 Stop notifications", "callback_data": f"unsub:{key}"})
+            self.reply(
+                msg,
+                f"🔔 Done. I'll check passport <code>{escape(app.tail)}</code> ({code}) every "
+                f"{escape(every).replace('1 ', '', 1)} and message you here when anything changes.\n\n"
+                "<i>The passport number is stored encrypted until you tap Stop or send /forget. "
+                "/mine lists what I'm watching for you.</i>",
+                html=True,
+            )
+
+        return "Notifications on", confirm
+
+    def tap_unfollow(self, msg, chat_id, key):
+        """🔕 Stop notifications (under a result, an alert or /mine)."""
+        if not self.notify_on or not re.fullmatch(r"[0-9a-f]{20}", key):
+            return "This button no longer works.", None
+        with self.store() as store:
+            row = next((r for r in store.following(chat_id) if r["key"] == key), None)
+            if row is None:
+                return "You weren't getting notifications for this one.", None
+            store.unfollow(chat_id, key)
+
+        def done():
+            rows = (msg.get("reply_markup") or {}).get("inline_keyboard") or []
+            kept = [r for r in rows if not any(b.get("callback_data") == f"unsub:{key}" for b in r)]
+            if kept != rows:
+                try:
+                    telegram.telegram_call(
+                        "editMessageReplyMarkup",
+                        {
+                            "chat_id": msg["chat"]["id"],
+                            "message_id": msg["message_id"],
+                            "reply_markup": {"inline_keyboard": kept},
+                        },
+                    )
+                except RuntimeError as e:
+                    print(f"[{datetime.now():%Y-%m-%d %H:%M}] bot: couldn't update the buttons: {e}", file=sys.stderr)
+            self.reply(
+                msg,
+                "🔕 Stopped. I won't message you about that application, and its passport number "
+                "is deleted (unless you follow others, they're unchanged).",
+            )
+
+        return "Notifications off", done
+
+    def show_mine(self, msg):
+        """/mine: what this chat follows, each with a Stop button."""
+        if not self.notify_on:
+            self.reply(msg, "This bot doesn't watch applications for people; it only looks them up.")
+            return
+        with self.store() as store:
+            rows = store.following(msg["chat"]["id"])
+        if not rows:
+            self.reply(
+                msg,
+                "I'm not watching any applications for you. Look one up (/track) and tap "
+                "🔔 Notify me under the result.",
+            )
+            return
+        lines, buttons = ["🔔 <b>Watching for you</b>"], []
+        for n, r in enumerate(rows, 1):
+            try:
+                passport = secrets_box.unseal(self.key, r["passport_enc"], r["key"])
+                tail = Application(passport, r["nationality"]).tail
+            except (ValueError, TypeError):
+                tail = "…"
+            status = (r["status"] or "Not checked yet").split("\n")[0].removeprefix("Status: ")
+            since = (r["followed_at"] or "")[:10]
+            lines.append(
+                f"{n}. <code>{escape(tail)}</code> {flag(r['nationality'] or 'XX') if r['nationality'] else ''} "
+                f"· {escape(status)}\n    <i>since {escape(since)}</i>"
+            )
+            buttons.append([{"text": f"🔕 Stop {n} ({tail})", "callback_data": f"unsub:{r['key']}"}])
+        self.reply(msg, "\n".join(lines), {"inline_keyboard": buttons}, html=True)
+
+    def forget(self, msg):
+        """/forget: ends every subscription of this chat and deletes the stored passports."""
+        if not self.notify_on:
+            self.reply(msg, "I have nothing stored for you: this bot only looks applications up.")
+            return
+        with self.store() as store:
+            n = store.unfollow(msg["chat"]["id"])
+        self.reply(
+            msg,
+            f"Done. I stopped {n} notification{'s' if n != 1 else ''} and deleted the passport numbers "
+            "I stored for you."
+            if n
+            else "I have nothing stored for you.",
+        )
+
     def edit(self, msg, text, markup=None, html=False):
         params = {
             "chat_id": msg["chat"]["id"],
@@ -555,13 +762,15 @@ class Bot:
                 raise
 
 
-def run_bot(watched=None, stop=None):
+def run_bot(watched=None, stop=None, db_file=None, every=None):
     """Answers lookups sent to the bot, forever. Runs on its own thread in --loop
     mode (with EMGS_BOT=true), or on its own with --bot.
     watched: the watcher's applications by fingerprint, for its messages' buttons.
     stop: a threading.Event that ends the loop after the current batch of updates
-    (the tests use it)."""
-    bot = Bot(bot_allowed_chats(), watched)
+    (the tests use it).
+    db_file, every: the watcher's database and check interval, for Notify me
+    (on only when EMGS_PASSPORT_KEY is set too)."""
+    bot = Bot(bot_allowed_chats(), watched, db_file, every)
     offset, failures = None, 0
     try:
         telegram.telegram_call(
@@ -570,6 +779,14 @@ def run_bot(watched=None, stop=None):
                 "commands": [
                     {"command": "track", "description": "Check a status, step by step"},
                     {"command": "status", "description": "Check a status: /status PASSPORT COUNTRY"},
+                    *(
+                        [
+                            {"command": "mine", "description": "Applications I'm watching for you"},
+                            {"command": "forget", "description": "Stop them all and delete your data"},
+                        ]
+                        if bot.notify_on
+                        else []
+                    ),
                     {"command": "country_code", "description": "A country's code: /country_code India"},
                     {"command": "country_list", "description": "Every country with its code"},
                     {"command": "help", "description": "How to use this bot"},
@@ -579,7 +796,9 @@ def run_bot(watched=None, stop=None):
     except Exception as e:
         print(f"(couldn't set the bot's command menu: {e})", file=sys.stderr, flush=True)
     print(
-        "Bot: answering status lookups" + (f" in {len(bot.allowed)} chat(s)" if bot.allowed else " from anyone"),
+        "Bot: answering status lookups"
+        + (f" in {len(bot.allowed)} chat(s)" if bot.allowed else " from anyone")
+        + ("; Notify me is on" if bot.notify_on else ""),
         flush=True,
     )
     while stop is None or not stop.is_set():
@@ -613,14 +832,14 @@ def run_bot(watched=None, stop=None):
                 )
 
 
-def run_bot_forever(watched=None):
+def run_bot_forever(watched=None, db_file=None, every=None):
     while True:
         try:
-            run_bot(watched)
+            run_bot(watched, db_file=db_file, every=every)
         except Exception as e:
             print(f"bot stopped: {type(e).__name__}: {e}; restarting in a minute", file=sys.stderr, flush=True)
             time.sleep(60)
 
 
-def start_bot_thread(watched=None):
-    threading.Thread(target=run_bot_forever, args=(watched,), name="bot", daemon=True).start()
+def start_bot_thread(watched=None, db_file=None, every=None):
+    threading.Thread(target=run_bot_forever, args=(watched, db_file, every), name="bot", daemon=True).start()

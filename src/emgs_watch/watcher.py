@@ -4,7 +4,8 @@ import sys
 import time
 from datetime import datetime
 
-from . import alerts, bot, client
+from . import alerts, bot, client, secrets_box, telegram
+from .applications import Application
 from .config import ConfigError, describe, env, fail_alert_after, startup_message_enabled
 from .layout import app_heading, render_html, what_changed
 from .parser import NO_RECORD
@@ -39,13 +40,20 @@ def check_all(apps, store, announce, every, buttons):
     store.sync_applications(apps, keys)
     limit = fail_alert_after()
     newly_failing, all_ok = [], True
+    # The configured applications, then any the bot watches for someone (Notify me).
+    # One followed through the bot and also configured is checked once, here.
+    configured = set(apps)
+    followed = followed_applications(store, set(keys.values()))
+    keys.update({app: key for app, key in followed})
 
-    for i, app in enumerate(apps):
+    for i, app in enumerate(list(apps) + [app for app, _ in followed]):
         if i:
             time.sleep(PAUSE)
         now = datetime.now()
+        own = app in configured  # its alerts go to the alert chat; a followed one's only to its followers
         entry = store.entry(keys[app]) or {"status": None, "failures": 0}
-        entry["label"] = app.label  # makes the saved state readable; never the passport
+        if own:
+            entry["label"] = app.label  # makes the saved state readable; never the passport
         try:
             text = client.check_status(app)
         except ConfigError:
@@ -63,11 +71,12 @@ def check_all(apps, store, announce, every, buttons):
             if limit and not entry.get("fail_alerted") and (now - since).total_seconds() >= limit:
                 entry["fail_alerted"] = True
                 newly_failing.append((app, e, since))
-            store.save_entry(keys[app], entry)
+            if own or store.followers(keys[app]):
+                store.save_entry(keys[app], entry)
             continue
 
         outcome = bot.NOT_FOUND if text == NO_RECORD else bot.FOUND
-        markup = bot.watched_buttons(keys[app], outcome) if buttons else None
+        markup = bot.watched_buttons(keys[app], outcome) if buttons and own else None
         previous = entry.get("status")
         migrated = previous is not None and entry.get("format") != STATE_FORMAT
         if migrated:
@@ -89,23 +98,28 @@ def check_all(apps, store, announce, every, buttons):
             # Say what moved: often it's only an issue's date, with the status the same.
             moved, lines, marked = what_changed(previous, text)
             kind = "Status changed" if moved else "Update"
-            alerts.notify(
-                f"EMGS visa {'status changed' if moved else 'update'}: {app.name}",
-                "What changed:\n" + "\n".join(f"• {x}" for x in lines) + f"\n\nNow:\n{text}",
-                app.telegram_topic,
-                html=render_html(
-                    text,
-                    f"🔔 <b>{kind}</b>\n"
-                    + app_heading(app)
-                    + "\n\n"
-                    + "<b>What changed</b>\n"
-                    + "\n".join(f"• {x}" for x in marked),
-                ),
-                markup=markup,
+            html = render_html(
+                text,
+                f"🔔 <b>{kind}</b>\n"
+                + app_heading(app)
+                + "\n\n"
+                + "<b>What changed</b>\n"
+                + "\n".join(f"• {x}" for x in marked),
             )
+            if own:
+                alerts.notify(
+                    f"EMGS visa {'status changed' if moved else 'update'}: {app.name}",
+                    "What changed:\n" + "\n".join(f"• {x}" for x in lines) + f"\n\nNow:\n{text}",
+                    app.telegram_topic,
+                    html=html,
+                    markup=markup,
+                )
+            else:
+                print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: changed; telling its followers", flush=True)
+            tell_followers(store, app, keys[app], html, outcome)
         elif not migrated:
             print(f"[{now:%Y-%m-%d %H:%M}] {app.name}: no change", flush=True)
-        if not changed and startup_message_enabled() and (app in announce or previous is None):
+        if own and not changed and startup_message_enabled() and (app in announce or previous is None):
             pace = f", checking every {describe(every)}" if every else ""
             often = (
                 f"Checking every {describe(every)}".replace("every 1 ", "every ") if every else "Watching for changes"
@@ -118,7 +132,10 @@ def check_all(apps, store, announce, every, buttons):
                 markup=markup,
             )
         announce.discard(app)
-        store.save_entry(keys[app], entry)  # save as we go, so a crash loses nothing
+        # Save as we go, so a crash loses nothing. A followed application nobody follows
+        # any more (its last follower left meanwhile) was deleted: don't bring it back.
+        if own or store.followers(keys[app]):
+            store.save_entry(keys[app], entry)
 
     if newly_failing:
         lines = "\n".join(
@@ -131,6 +148,58 @@ def check_all(apps, store, announce, every, buttons):
             env("TELEGRAM_TOPIC_ID"),
         )
     return all_ok
+
+
+def followed_applications(store, skip):
+    """The applications the bot watches for someone, as (Application, fingerprint),
+    with their passports decrypted; none without EMGS_PASSPORT_KEY. `skip`:
+    fingerprints already being checked (the configured applications)."""
+    key = secrets_box.passport_key()
+    if key is None:
+        return []
+    found = []
+    for row in store.bot_applications():
+        if row["key"] in skip:
+            continue
+        try:
+            passport = secrets_box.unseal(key, row["passport_enc"], row["key"])
+        except ValueError as e:
+            print(f"[{datetime.now():%Y-%m-%d %H:%M}] a followed application was skipped: {e}", file=sys.stderr)
+            continue
+        found.append((Application(passport, row["nationality"]), row["key"]))
+    return found
+
+
+def tell_followers(store, app, key, html, outcome):
+    """Sends a change to every chat that tapped Notify me for this application, with
+    the bot's result buttons and a Stop button. A chat that blocked the bot or was
+    deleted is unfollowed, which also deletes the stored passport if nobody else follows it."""
+    chats = store.followers(key)
+    if not chats:
+        return
+    markup = bot.again_button(Application(app.passport, app.nationality), outcome)
+    markup = {
+        "inline_keyboard": markup["inline_keyboard"]
+        + [[{"text": "🔕 Stop notifications", "callback_data": f"unsub:{key}"}]]
+    }
+    for chat_id in chats:
+        try:
+            telegram.telegram_call_html(
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": html[:4000],
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                    "reply_markup": markup,
+                },
+            )
+        except RuntimeError as e:
+            if "Forbidden" in str(e) or "chat not found" in str(e):
+                store.unfollow(chat_id)
+                print(f"[{datetime.now():%Y-%m-%d %H:%M}] a follower can't be reached ({e}); unfollowed", flush=True)
+            else:
+                print(f"[{datetime.now():%Y-%m-%d %H:%M}] couldn't tell a follower: {e}", file=sys.stderr, flush=True)
 
 
 def watch_forever(apps, db_file, interval, buttons=False, import_from=None):

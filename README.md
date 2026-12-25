@@ -54,7 +54,8 @@ To see what it reads, run `--show`. `--show --raw` prints the whole page text
 (passport masked, names included), for checking the summary, and
 `--show --history` prints every progress update and issue comment.
 
-It's a small Python program (standard library only) packaged as a Docker
+It's a small Python program (standard library only, plus `cryptography` to
+encrypt passports stored for [Notify me](#notify-me-the-bot-watches-for-people)) packaged as a Docker
 container, so it runs anywhere: a VPS, a home server or NAS, a Raspberry Pi,
 your own computer, or a platform like Coolify. See [Run it](#3-run-it).
 
@@ -74,6 +75,9 @@ All settings are environment variables (see `.env.example`):
 | `EMGS_STARTUP_MESSAGE` | `true` | `true`: post current statuses when the watcher starts; `false`: change alerts only |
 | `EMGS_BOT` | `false` | `true`: the bot also answers status lookups (see [Status lookup bot](#status-lookup-bot-optional)) |
 | `EMGS_BOT_CHATS` | `123456789, -1001234567890` | optional: the only chat IDs the bot answers; empty = anyone |
+| `EMGS_PASSPORT_KEY` | from `--new-passport-key` | optional: turns on [Notify me](#notify-me-the-bot-watches-for-people), and encrypts the passports it stores. **Keep it secret, and keep a copy** |
+| `EMGS_NOTIFY_PER_CHAT` | `5` | applications one person can follow with Notify me (default 5) |
+| `EMGS_NOTIFY_MAX` | `200` | applications followed with Notify me in all (default 200), to keep the load on EMGS bounded |
 | `EMGS_DB_FILE` | `/data/emgs.db` | where saved statuses are kept (SQLite). Default `~/.emgs_status.db`; already set in the Docker image, so leave it alone there |
 | `EMGS_STATE_FILE` | `/data/state.json` | the JSON file versions before SQLite used; imported once if it exists. Also preset in the Docker image |
 
@@ -217,6 +221,42 @@ application, the full set of buttons appears.
   `--telegram-ids` (and the `getUpdates` link above) may show nothing or
   fail with `Conflict`. Find the IDs with the bot off, or note them first.
 
+### Notify me: the bot watches for people
+
+With `EMGS_BOT=true`, `--loop` mode and `EMGS_PASSPORT_KEY` set, every result
+in a **private chat** with the bot gets one more button: **🔔 Notify me when
+this changes**. Tapping it is all a person does. From then on the watcher checks
+that application every `EMGS_CHECK_INTERVAL`, together with its own, and
+messages that chat only when something changes, with the usual result buttons
+and **🔕 Stop notifications**.
+
+- **`/mine`** lists what the bot is watching for you (masked passport, country,
+  last status), each with a Stop button. **`/forget`** stops them all and
+  deletes what was stored.
+- **What's stored, and how.** Only when someone taps Notify me: the passport
+  number, encrypted with AES-256-GCM under `EMGS_PASSPORT_KEY`, the country, the
+  chat ID and the last-seen summary. The key is only in the environment, never
+  on the data volume, so a copy of the database (or the whole volume) reveals
+  no passport. When the last person following an application stops (Stop,
+  `/forget`, or blocking the bot), its row and encrypted passport are deleted.
+- **What people get.** The first check after they tap is saved quietly (they've
+  just seen the status). After that, a message per change, never a startup
+  message on redeploys. Failed checks warn you, the operator, in your alerts
+  chat, never the people following.
+- **Limits.** One chat can follow `EMGS_NOTIFY_PER_CHAT` applications (5) and
+  the bot follows `EMGS_NOTIFY_MAX` in all (200); an application several people
+  follow is checked once. Every followed application is one more EMGS lookup
+  per round, 5 seconds apart: 200 of them at `1h` is about 4,800 lookups a day.
+- **It runs without your own applications too.** With `EMGS_APPLICATIONS`
+  empty, the watcher runs just for what people follow.
+- Turn it on: `python3 emgs_status_watch.py --new-passport-key` prints a key.
+  Put it in `EMGS_PASSPORT_KEY` (in Coolify, as a runtime-only secret) and save a
+  copy somewhere safe, such as your password manager. If the key is lost or
+  changed, stored passports can't be read: they're skipped (logged), and people
+  have to tap Notify me again.
+- Not in groups: there everyone would see whose application it is, and the
+  alerts would go to everyone.
+
 ## 3. Run it
 
 Pick whichever suits you. In every case:
@@ -301,12 +341,13 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
    | `EMGS_STARTUP_MESSAGE` | `true` (post current statuses when it starts), or `false` |
    | `EMGS_BOT` | `true` to also answer status lookups (see [Status lookup bot](#status-lookup-bot-optional)), or `false` |
    | `EMGS_BOT_CHATS` | empty (anyone can use the bot), or the chat IDs allowed to |
+   | `EMGS_PASSPORT_KEY` | empty, or a key from `--new-passport-key` to turn on [Notify me](#notify-me-the-bot-watches-for-people) |
 
-   Click **Import 10 Variables**, then **Continue**. Leave the domain empty: this
+   Click **Import 11 Variables**, then **Continue**. Leave the domain empty: this
    is a background worker, not a website.
 
 5. Recommended: in the resource's **Environment Variables**, open
-   `TELEGRAM_BOT_TOKEN` and `EMGS_APPLICATIONS` and untick **Available at
+   `TELEGRAM_BOT_TOKEN`, `EMGS_APPLICATIONS` and `EMGS_PASSPORT_KEY` and untick **Available at
    Buildtime** (keep **Available at Runtime** on). Otherwise Coolify also passes
    them to the image build (`Added 7 ARG declarations to Dockerfile` in the
    deployment log), where they can stay in the image's build details. The

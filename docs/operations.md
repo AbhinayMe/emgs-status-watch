@@ -115,6 +115,13 @@ All state is in the `emgs-data` volume, mounted at `/data`: the SQLite database
   at" times and failure counts are lost.
 - **Back up both together, or neither.** The key is what links state entries
   to passports. Keep backups private, like the volume itself.
+- **`EMGS_PASSPORT_KEY` (Notify me) is not on the volume.** It's in Coolify's
+  environment variables, and a copy belongs in your password manager. Without
+  it, a restored database's followed applications can't be checked: they're
+  skipped (logged as "a followed application was skipped") until the right key
+  is back. Don't change the key while people follow applications. If it's lost
+  for good, set a new one; the old followed applications stay skipped, and
+  people have to tap Notify me again (their `/forget` still clears the old rows).
 
 ## Escalation
 

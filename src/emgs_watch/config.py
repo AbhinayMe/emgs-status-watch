@@ -109,3 +109,24 @@ def startup_message_enabled():
     if value not in ("true", "false"):
         raise ConfigError(f"EMGS_STARTUP_MESSAGE must be true or false; got {value!r}.")
     return value == "true"
+
+
+# ---------------------------------------------------------------- Notify me (subscriptions)
+
+DEFAULT_NOTIFY_PER_CHAT = 5  # applications one chat can follow
+DEFAULT_NOTIFY_MAX = 200  # applications followed through the bot, in all; keeps the load on EMGS bounded
+
+
+def _count(name, default):
+    value = env(name, str(default))
+    if not value.isdigit():
+        raise ConfigError(f"{name} must be a whole number; got {value!r}.")
+    return int(value)
+
+
+def notify_per_chat():
+    return _count("EMGS_NOTIFY_PER_CHAT", DEFAULT_NOTIFY_PER_CHAT)
+
+
+def notify_max():
+    return _count("EMGS_NOTIFY_MAX", DEFAULT_NOTIFY_MAX)

@@ -2,8 +2,8 @@
 
 ## Set up (about 5 minutes)
 
-You need Python 3.9 or newer and git. Nothing else, because the program uses
-only the standard library.
+You need Python 3.9 or newer and git. The program uses the standard library,
+plus `cryptography` for Notify me's encrypted passports (installed for you below).
 
 ```bash
 git clone https://github.com/AbhinayMe/emgs-status-watch.git
@@ -29,14 +29,16 @@ python3 emgs_status_watch.py --env-file .env --show --history
   second bot with @BotFather and use its token locally.
 - **Go easy on the EMGS site.** Use `--show` by hand. Never write a loop or a
   test that calls it. A block would take the bot down for everyone.
-- **Never log or store a passport number.** Use `app.name` or `app.tail` in
-  messages, and `app.redact()` on any page text.
+- **Never log or store a passport number** in the clear. Use `app.name` or
+  `app.tail` in messages, and `app.redact()` on any page text. The only
+  stored passports are Notify me's, sealed with `secrets_box.seal()`.
 - **Don't change what `summarize()` returns without a plan.** Its output is
   what's saved and compared. Any change to it sends one change alert per
   watched application on the next deploy. Layout changes belong in
   `layout.py`, which never touches saved state.
-- **Keep the standard library only.** Adding a dependency means changing the
-  Dockerfile too, and it should be a deliberate decision.
+- **Keep to the standard library** (and `cryptography`, only for
+  `secrets_box.py`). Adding a dependency means changing the Dockerfile and
+  `uv.lock` too, and it should be a deliberate decision.
 
 ## Where to make a change
 

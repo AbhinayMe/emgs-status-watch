@@ -1,12 +1,15 @@
 # Architecture
 
-EMGS status watch is one Python program, standard library only, that does two
-jobs in one process:
+EMGS status watch is one Python program (standard library, plus `cryptography`
+for the stored passports) that does two jobs in one process:
 
 - **The watcher** checks a fixed list of applications (`EMGS_APPLICATIONS`) on
-  a schedule and alerts on Telegram or ntfy when anything changes.
+  a schedule and alerts on Telegram or ntfy when anything changes. With Notify
+  me on, it also checks the applications people follow through the bot, and
+  messages each follower privately when one changes.
 - **The lookup bot** (optional, `EMGS_BOT=true`) answers anyone who messages it
-  with a passport number and country.
+  with a passport number and country, and (with `EMGS_PASSPORT_KEY`) offers
+  **🔔 Notify me** under results in private chats.
 
 Both read the same page: the public EMGS "Track My Application" result page.
 That page is the only source of data. EMGS offers no API and only one lookup,
@@ -93,7 +96,9 @@ summary quietly, with no change alert.
 
 | Data | Where | Kept? |
 |---|---|---|
-| Passport numbers | Environment only (`EMGS_APPLICATIONS`) | Never written to disk or logs. Alerts show the last 4 characters at most |
+| Passport numbers | Environment (`EMGS_APPLICATIONS`) | Never written to disk or logs. Alerts show the last 4 characters at most |
+| Passports people follow (Notify me) | `emgs.db`, `applications.passport_enc` | Only after someone taps Notify me, and only encrypted (AES-256-GCM, key in `EMGS_PASSPORT_KEY`, never on disk; the row's fingerprint is bound in, so a value moved to another row won't open). Deleted when the last follower stops, sends `/forget`, or blocks the bot |
+| Who follows what | `emgs.db`, `subscriptions` | Chat ID, application fingerprint, when. Deleted with the subscription |
 | Applicant name, application and document numbers | The result page | Left out of the summary, alerts and History, and never saved. Sent only when someone taps **Application details**, as a reply in that chat (the travel document number masked). `--show --raw` prints them locally |
 | Watched applications and their last-seen summaries | `emgs.db` (SQLite, mode 600) | Yes, keyed by an HMAC fingerprint of passport + nationality, with the label, nationality code and Telegram topic. No passport number |
 | Fingerprint key | `emgs.db.key` (mode 600) | Yes, random, created on first run (or carried over from `state.json.key`) |
@@ -114,19 +119,29 @@ guessed at.
 |---|---|
 | `key` | Primary key: 20-hex HMAC fingerprint of passport + nationality |
 | `nationality`, `label`, `topic` | From `EMGS_APPLICATIONS` (nationality is NULL for a row only known from an import) |
-| `source` | Where it came from: `env` (`EMGS_APPLICATIONS`) |
+| `source` | Where it came from: `env` (`EMGS_APPLICATIONS`) or `bot` (someone tapped Notify me). An `env` one taken off the list while someone follows it becomes `bot` |
+| `passport_enc` | The encrypted passport, only while someone follows it (see `secrets_box.py`); NULL otherwise |
 | `active` | 1 while it's listed; 0 once it's taken off the list. The status is kept, so listing it again sends no alert |
 | `status`, `format` | The last-seen summary; `format = 2` means it is a summary, not the whole page |
 | `failures`, `failing_since`, `fail_alerted` | Failed checks in a row, and whether the one warning went out |
 | `checked_at`, `changed_at`, `created_at` | Times, Malaysia time, ISO 8601 |
 
+**`subscriptions`**: one row per chat following an application (Notify me):
+`chat_id`, `app_key` (references `applications.key`, deleted with it),
+`created_at`; primary key `chat_id, app_key`. Many chats can follow one
+application, which is still checked once per round.
+
 **`meta`**: name/value pairs, such as `json_import` (when and from where the
 old JSON file was imported).
 
-Each round, the watcher syncs `EMGS_APPLICATIONS` into `applications`, then
-reads and saves each row as it goes (one transaction per save). Passport
-numbers still come only from `EMGS_APPLICATIONS`: the database never holds
-one, by the person's decision, until R6 adds encryption.
+Each round, the watcher syncs `EMGS_APPLICATIONS` into `applications`, checks
+those, then checks every `bot` application someone follows (decrypting its
+passport with `EMGS_PASSPORT_KEY`; without the key they wait), saving each row
+as it goes (one transaction per save). A change goes to the alerts chat for an
+`env` application, and to every follower's private chat for any application. A
+`bot` application's first check is saved quietly, and it never gets startup
+messages. A follower who blocked the bot is unfollowed when a message to them
+fails with `Forbidden`.
 
 ### Upgrading from the JSON state file
 
@@ -151,25 +166,15 @@ but each application's current status is posted once, as on a first check
 The saved summary is plain text, never Telegram HTML, so a change to the
 message layout can never cause a change alert.
 
-### Planned next (not built yet)
-
-The schema is laid out so these add tables or columns without reshaping what
-is there:
-
-- **R4, "Notify me when this changes"**: a `subscriptions` table
-  (`chat_id`, `topic`, `app_key` referencing `applications.key`, `created_at`;
-  primary key `chat_id, app_key`). Many chats can follow one application, which
-  is still checked once per round. Bot-added applications get `source = 'bot'`.
-- **R5, `/mine` and `/forget`**: `/mine` lists a chat's subscriptions;
-  `/forget` deletes them, and then any `bot` application nobody follows.
-- **R6, passports encrypted at rest**: a `passport_enc` column for bot-added
-  applications, so the watcher can check them without `EMGS_APPLICATIONS`.
+Database version 2 added `passport_enc` and `subscriptions` (R4, R5, R6).
 
 ## Key decisions
 
-- **Standard library only.** The image needs no package installs, and there
-  are no dependencies to update or to break. That's also why storage is
-  SQLite (`sqlite3` ships with Python) rather than a database server.
+- **Standard library, plus one dependency.** Storage is SQLite (`sqlite3`
+  ships with Python) rather than a database server. The one exception is
+  `cryptography`, for the passports stored for Notify me: the person chose
+  audited AES-GCM over home-made encryption (2026-12-25). It installs from a
+  prebuilt Alpine wheel, so the image still compiles nothing.
 - **One lookup at a time, with a 5-second pause between applications, a
   10-minute minimum interval and a 30-second wait per bot chat.** This keeps
   the load on the EMGS site low. The biggest risk to the project is EMGS
