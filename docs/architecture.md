@@ -50,6 +50,7 @@ flowchart LR
 | `storage.py` | The SQLite database of applications and saved statuses, its fingerprint key, and the one-time import of the old JSON state file |
 | `watcher.py` | `run_round()` checks every application once; `watch_forever()` repeats it |
 | `bot.py` | `/status`, `/track`, the country buttons, Check again, History and Application details (also under the watcher's alerts) |
+| `health.py` | Heartbeats from the watcher and bot loops, the `--healthcheck` command Docker runs, and the alerts when health changes |
 | `cli.py` | Command-line flags, exit codes and SIGTERM handling |
 
 `emgs_status_watch.py` at the top of the repository only starts `cli.run()`.
@@ -185,5 +186,11 @@ is there:
   check sends one notice, then waits to be fixed. A settings error found at
   startup exits with code 2, so Docker restarts it and the error repeats in the
   logs.
+- **Heartbeats carry a deadline.** Each loop saves the latest time it will next
+  report in (`/tmp/emgs-heartbeats/watcher` and `bot`): 15 minutes ahead while it
+  works, or the end of the wait plus 15 minutes between rounds. So a hang shows
+  within minutes even with a 1-day interval. The healthcheck is a separate process,
+  which is why it can alert about a loop that hung. Whether it has alerted is
+  kept in `/data/emgs.db.health`, so it survives a redeploy.
 - **SIGTERM exits at once.** Each save is one SQLite transaction, so stopping
   mid-round loses nothing.
