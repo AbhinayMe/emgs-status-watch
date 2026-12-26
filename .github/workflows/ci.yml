@@ -43,3 +43,17 @@ jobs:
           docker run --rm emgs-watch python3 /app/emgs_status_watch.py --help
           docker run --rm emgs-watch python3 -m emgs_watch --help
           docker run --rm emgs-watch python3 -c "import sqlite3; print('SQLite', sqlite3.sqlite_version)"
+      - name: Docker's healthcheck follows the heartbeats
+        run: |
+          docker run -d --name health --health-interval=1s emgs-watch python3 -c "
+          import time
+          from emgs_watch import health
+          health.start('watcher')
+          time.sleep(8)
+          health.beat('watcher', 0)
+          time.sleep(60)"
+          for want in healthy unhealthy; do
+            timeout 30 sh -c "until [ \"\$(docker inspect -f '{{.State.Health.Status}}' health)\" = $want ]; do sleep 0.5; done"
+            echo "reached: $want"
+          done
+          docker rm -f health

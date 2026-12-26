@@ -50,7 +50,8 @@ def send_ntfy(title, message):
 def notify(title, message, topic="", html=None, markup=None):
     """Prints the alert and sends it to every configured channel; a failed channel never stops checks.
     html: a formatted Telegram version of the alert; the other channels get title and message.
-    markup: buttons under the Telegram message (only with html)."""
+    markup: buttons under the Telegram message (only with html).
+    Returns False if channels are configured and none of them got it."""
     print(f"\n=== {title} ({datetime.now():%Y-%m-%d %H:%M}) ===\n{message}\n", flush=True)
     try:
         if platform.system() == "Darwin":
@@ -60,6 +61,7 @@ def notify(title, message, topic="", html=None, markup=None):
             subprocess.run(["notify-send", title, message[:500]], check=False, timeout=15)
     except Exception as e:
         print(f"(desktop notification failed: {e})", file=sys.stderr)
+    sent = not (telegram_enabled() or ntfy_enabled())
     if telegram_enabled():
         try:
             plain = f"{title}\n\n{message}"
@@ -67,10 +69,13 @@ def notify(title, message, topic="", html=None, markup=None):
                 telegram.send_telegram(html, topic, html=True, fallback=plain, markup=markup)
             else:
                 telegram.send_telegram(plain, topic)
+            sent = True
         except Exception as e:
             print(f"(Telegram message failed: {e})", file=sys.stderr)
     if ntfy_enabled():
         try:
             send_ntfy(title, message)
+            sent = True
         except Exception as e:
             print(f"(ntfy push failed: {e})", file=sys.stderr)
+    return sent

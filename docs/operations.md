@@ -12,9 +12,9 @@ runs today. With plain Docker Compose, `docker compose logs`, `exec` and
 
 ## Is it healthy?
 
-1. Open the resource's **Logs** and pick the `emgs-watch` container. Coolify
-   may show the status as **Running (unknown)**: the container has no health
-   check, because it isn't a website. The logs are the real signal.
+1. Coolify shows **Running (healthy)**. That means the watcher and bot loops are
+   moving, not that the EMGS site or Telegram is up. For the detail, open the
+   resource's **Logs** and pick the `emgs-watch` container.
 2. A healthy watcher logs a line for each application every interval:
 
    ```
@@ -32,6 +32,20 @@ runs today. With plain Docker Compose, `docker compose logs`, `exec` and
    ```
 
    `--show` queries the EMGS site, so don't run it in a loop.
+
+### Health alerts
+
+Docker runs `--healthcheck` in the container every minute. After 3 failures in a
+row it sends one "🔴 unhealthy" alert to `TELEGRAM_CHAT_ID` / `TELEGRAM_TOPIC_ID`
+(and ntfy), and one "🟢 healthy again" alert once it recovers, even if a redeploy
+is what fixed it. A loop that hangs is reported about 18 minutes after its last
+sign of life, or, if it hangs while waiting for the next round, that long after
+the round was due. Docker and Coolify don't restart an unhealthy container by
+themselves.
+
+The check runs inside the container, so it can't report that the container or
+the server is down. For that, turn on Coolify's own resource status change
+notifications (**Notifications** → **Telegram**).
 
 ## Deploy a new version
 
@@ -77,6 +91,8 @@ A plain restart keeps the old values.
 | Logs: `… was written by a newer version of the watcher` | You rolled back past a database change | Redeploy the newer version, or restore a backup of `emgs.db` from before it |
 | Logs: `The state file couldn't be read … Moved it to …broken-…` | An old `state.json` was damaged when it came to be imported | Nothing. It started fresh: no change alerts, but each current status is posted once, as on a first check. The old file stays in the volume for inspection |
 | Logs: `this round stopped early: PermissionError…` or `OperationalError: unable to open database file` | `/data` isn't writable | Check that the volume is mounted and owned by uid 10001 |
+| Telegram: `🔴 EMGS watcher: unhealthy` | The watcher or bot loop named in the message has stopped or is stuck. After a `settings problem` alert this is expected | Check the logs, fix the setting if there is one, then **Redeploy** (or **Restart** if no setting changed) |
+| Unhealthy in Coolify, but no alert | The alert couldn't be sent, or `/data` isn't writable | Check the Telegram settings and that the volume is owned by uid 10001 |
 | A change alert that isn't a real change | A bug, or EMGS reworded its page | Compare with `--show`. If EMGS changed its wording, one alert per application is expected and harmless |
 
 ## Rotate the bot token

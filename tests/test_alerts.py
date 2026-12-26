@@ -57,3 +57,16 @@ def test_a_failed_channel_never_stops_the_others(tg, monkeypatch, capsys):
     alerts.notify("Title", "message")
     assert pushed == ["Title"]
     assert "Telegram message failed" in capsys.readouterr().err
+
+
+def test_notify_says_whether_any_channel_got_it(tg, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100")
+    assert alerts.notify("Title", "message") is True
+    monkeypatch.delenv("TELEGRAM_CHAT_ID")  # now Telegram fails
+    assert alerts.notify("Title", "message") is False
+    monkeypatch.setenv("NTFY_TOPIC", "mine")
+    monkeypatch.setattr(alerts, "send_ntfy", lambda title, message: None)
+    assert alerts.notify("Title", "message") is True
+    monkeypatch.delenv("NTFY_TOPIC")
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN")
+    assert alerts.notify("Title", "message") is True  # no channels: printing is all there is

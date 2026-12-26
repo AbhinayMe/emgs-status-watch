@@ -330,3 +330,21 @@ def test_loop_runs_the_watcher_for_followers_with_no_applications_of_its_own(mon
     monkeypatch.setattr(sys, "argv", ["emgs_status_watch.py", "--loop"])
     cli.main()
     assert watched["apps"] == [] and started["db"] == str(tmp_path / "emgs.db")
+
+
+def test_checking_and_telling_followers_keeps_the_heartbeat_going(
+    statuses, alerts_sent, tg, db, notify_key, monkeypatch
+):
+    from emgs_watch import health
+
+    beats = []
+    monkeypatch.setattr(health, "beat", lambda part, within=health.STEP: beats.append(part))
+    follow(db, 5)
+    follow(db, 6)
+    statuses["A1234567"] = ISSUE
+    watcher.run_round([], db, set(), 3600)
+    assert beats == ["watcher"]  # one followed application checked
+    beats.clear()
+    statuses["A1234567"] = APPROVED
+    watcher.run_round([], db, set(), 3600)
+    assert beats == ["watcher"] * 3  # the check, then each follower

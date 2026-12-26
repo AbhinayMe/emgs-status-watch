@@ -68,6 +68,7 @@ Usage:
   python3 emgs_status_watch.py --test-notify   send a test alert to every channel
   python3 emgs_status_watch.py --bot           only run the lookup bot
   python3 emgs_status_watch.py --new-passport-key  print a new EMGS_PASSPORT_KEY
+  python3 emgs_status_watch.py --healthcheck   for Docker: is the running watcher healthy?
   Add --env-file .env to any of these to read settings from a .env file.
 
 Each check submits the public "Track My Application" form, which includes
@@ -89,7 +90,7 @@ import sqlite3
 import sys
 import time
 
-from . import alerts, bot, client, secrets_box, telegram, watcher
+from . import alerts, bot, client, health, secrets_box, telegram, watcher
 from .applications import has_applications, load_applications
 from .config import (
     ConfigError,
@@ -139,6 +140,11 @@ def main():
         "--new-passport-key", action="store_true", help="print a new random key for EMGS_PASSPORT_KEY, and exit"
     )
     ap.add_argument(
+        "--healthcheck",
+        action="store_true",
+        help="for Docker: exit 0 if the running watcher and bot are healthy, 1 if not; alerts when that changes",
+    )
+    ap.add_argument(
         "--env-file",
         metavar="PATH",
         help="read settings from a .env file (quoted or not); settings already in the environment win",
@@ -155,6 +161,9 @@ def main():
     if args.new_passport_key:
         print(secrets_box.new_key())
         return 0
+
+    if args.healthcheck:
+        return health.healthcheck()
 
     if args.list_nationalities:
         page, _ = client.get_form_page(client.http_opener())
@@ -176,6 +185,7 @@ def main():
             bot_allowed_chats()  # report bad values now
             if not args.bot:
                 print("No applications to watch (EMGS_APPLICATIONS is empty), so only the bot is running.", flush=True)
+            health.start("bot")
             return bot.run_bot_forever()
         apps = load_applications() if has_applications() or not notify else []
         alerts.check_alert_settings()
@@ -229,6 +239,7 @@ def main():
     except ConfigError as e:
         print(e, file=sys.stderr)
         return 2
+    health.start("watcher", *(["bot"] if with_bot else []))
     buttons = False
     if with_bot:
         # The bot answers the buttons under the watcher's messages; they name each

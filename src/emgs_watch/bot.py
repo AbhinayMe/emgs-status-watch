@@ -6,7 +6,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import client, secrets_box, telegram
+from . import client, health, secrets_box, telegram
 from .applications import Application
 from .config import bot_allowed_chats, describe, env, notify_max, notify_per_chat
 from .layout import app_heading, details_html, escape, flag, history_html, render_html
@@ -802,6 +802,7 @@ def run_bot(watched=None, stop=None, db_file=None, every=None):
         flush=True,
     )
     while stop is None or not stop.is_set():
+        health.beat("bot")
         try:
             params = {"timeout": 50, "allowed_updates": ["message", "callback_query"]}
             if offset is not None:
@@ -816,6 +817,7 @@ def run_bot(watched=None, stop=None, db_file=None, every=None):
             continue
         for u in updates:
             offset = u["update_id"] + 1
+            health.beat("bot")
             try:
                 if "callback_query" in u:
                     bot.tap(u["callback_query"])

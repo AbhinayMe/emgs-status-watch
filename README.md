@@ -391,8 +391,15 @@ These are the steps as tested on Coolify v4.7. Set up the Telegram bot first
   from /data/state.json into /data/emgs.db`, sends no change alerts, and leaves
   `/data/state.json.imported` behind as a backup. See
   [docs/operations.md](docs/operations.md#back-up-and-restore-state) for backups.
-- Coolify may show the status as **Running (unknown)**: the container has no
-  health check because it isn't a website. The logs show the real state.
+- **Health.** Coolify shows **Running (healthy)** while the watcher and the bot
+  keep working, and unhealthy if one of them stops or gets stuck. There is
+  nothing to set up in Coolify: the check is in the Dockerfile. You also get an
+  alert when it goes unhealthy and another when it's healthy again, wherever your
+  other alerts go.
+- **Get told if the container stops altogether.** Nothing inside a stopped
+  container can send a message, so let Coolify do it: **Notifications** →
+  **Telegram**, enter the bot token and chat ID, and turn on the resource
+  status change events.
 
 **If something goes wrong**
 

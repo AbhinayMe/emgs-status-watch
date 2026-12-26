@@ -4,7 +4,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import alerts, bot, client, secrets_box, telegram
+from . import alerts, bot, client, health, secrets_box, telegram
 from .applications import Application
 from .config import ConfigError, describe, env, fail_alert_after, startup_message_enabled
 from .layout import app_heading, render_html, what_changed
@@ -49,6 +49,7 @@ def check_all(apps, store, announce, every, buttons):
     for i, app in enumerate(list(apps) + [app for app, _ in followed]):
         if i:
             time.sleep(PAUSE)
+        health.beat("watcher")
         now = datetime.now()
         own = app in configured  # its alerts go to the alert chat; a followed one's only to its followers
         entry = store.entry(keys[app]) or {"status": None, "failures": 0}
@@ -183,6 +184,7 @@ def tell_followers(store, app, key, html, outcome):
         + [[{"text": "🔕 Stop notifications", "callback_data": f"unsub:{key}"}]]
     }
     for chat_id in chats:
+        health.beat("watcher")  # many followers can take a while
         try:
             telegram.telegram_call_html(
                 "sendMessage",
@@ -211,11 +213,13 @@ def watch_forever(apps, db_file, interval, buttons=False, import_from=None):
     announce = set(apps) if startup_message_enabled() else set()
     while True:
         started = time.monotonic()
+        health.beat("watcher")
         try:
             run_round(apps, db_file, announce, interval, buttons, import_from)
             warned = False
         except ConfigError as e:
             # Retrying won't help, so say so once and wait to be fixed and restarted.
+            health.beat("watcher", 0)
             alerts.notify("EMGS watcher: settings problem", f"{e}\n\nNo more checks until it's fixed.")
             while True:
                 time.sleep(3600)
@@ -233,4 +237,6 @@ def watch_forever(apps, db_file, interval, buttons=False, import_from=None):
                     "You'll get no more of these until a round works again.",
                 )
         # Keep a steady rhythm: the time spent checking counts toward the wait.
-        time.sleep(max(60, interval - (time.monotonic() - started)))
+        wait = max(60, interval - (time.monotonic() - started))
+        health.beat("watcher", wait + health.STEP)
+        time.sleep(wait)
