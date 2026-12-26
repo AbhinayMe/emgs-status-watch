@@ -6,8 +6,11 @@ ENV PYTHONUNBUFFERED=1 \
     TZ=Asia/Kuala_Lumpur \
     PYTHONPATH=/app
 RUN apk add --no-cache tzdata && adduser -D -u 10001 watcher && mkdir /data && chown watcher /data
-# Standard library only: nothing to install. The package sits next to the
-# emgs_status_watch.py launcher, so the usual commands work in the container.
+# One dependency, to encrypt the passports stored for Notify me (prebuilt
+# Alpine wheels, nothing to compile). Everything else is the standard library.
+RUN pip install --no-cache-dir "cryptography==51.0.1"
+# The package sits next to the emgs_status_watch.py launcher, so the usual
+# commands work in the container.
 COPY --chown=watcher src/emgs_watch /app/emgs_watch
 COPY --chown=watcher emgs_status_watch.py /app/emgs_status_watch.py
 USER watcher

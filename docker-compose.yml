@@ -22,6 +22,10 @@ services:
       # Status lookup bot: true/false, and optional allowed chat IDs
       - EMGS_BOT=${EMGS_BOT:-false}
       - EMGS_BOT_CHATS=${EMGS_BOT_CHATS:-}
+      # Notify me: the key that encrypts stored passports (empty = off)
+      - EMGS_PASSPORT_KEY=${EMGS_PASSPORT_KEY:-}
+      - EMGS_NOTIFY_PER_CHAT=${EMGS_NOTIFY_PER_CHAT:-5}
+      - EMGS_NOTIFY_MAX=${EMGS_NOTIFY_MAX:-200}
     volumes:
       - emgs-data:/data
 

@@ -57,6 +57,7 @@ first replacing the name, passport, and application and document numbers.
 | `test_alerts.py` | Sending to each channel, and fallbacks |
 | `test_health.py` | Heartbeats, `--healthcheck`, and the unhealthy and recovery alerts |
 | `test_cli.py` | Flags, exit codes, SIGTERM, both ways of starting |
+| `test_notify.py` | Notify me: encryption and its key setting, following and unfollowing in the database (and the version 1 upgrade), the bot's buttons, limits, `/mine` and `/forget`, the watcher messaging followers, and unfollowing a chat that blocked the bot |
 
 ## Writing a new test
 

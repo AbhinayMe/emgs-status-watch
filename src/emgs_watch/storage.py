@@ -1,10 +1,13 @@
 """Saved state: a small SQLite database of the watched applications and their
-last-seen statuses, the key for its passport fingerprints, and the one-time
-import of the JSON state file that earlier versions wrote.
+last-seen statuses, who follows which application ("Notify me"), the key for
+its passport fingerprints, and the one-time import of the JSON state file that
+earlier versions wrote.
 
-No passport number is ever stored. Each application is saved under a keyed
-fingerprint of passport + nationality; the key sits in its own file next to
-the database, so a copy of the database alone can't be matched to passports.
+Each application is saved under a keyed fingerprint of passport + nationality;
+the key sits in its own file next to the database, so a copy of the database
+alone can't be matched to passports. Passports from EMGS_APPLICATIONS are never
+stored. A passport someone asks the bot to watch is stored only encrypted
+(passport_enc, see secrets_box.py), and deleted once nobody follows it.
 """
 
 import json
@@ -17,10 +20,7 @@ STATE_FORMAT = 2  # 2: saved statuses are summaries, not the whole page
 
 # Each entry upgrades the database by one version (PRAGMA user_version). Add new
 # ones at the end and never edit a released one: databases out in the wild run
-# every step they haven't had yet, in order. Planned next steps (see
-# docs/architecture.md): a subscriptions table (chat -> application) for R4 and
-# /mine, /forget (R5), and an encrypted passport column for bot-added
-# applications (R6).
+# every step they haven't had yet, in order.
 MIGRATIONS = [
     """
     CREATE TABLE meta (
@@ -43,6 +43,18 @@ MIGRATIONS = [
         changed_at    TEXT,
         created_at    TEXT NOT NULL
     );
+    """,
+    # 2: "Notify me when this changes" (R4), /mine and /forget (R5), and the
+    # encrypted passport of each application the bot watches for someone (R6).
+    """
+    ALTER TABLE applications ADD COLUMN passport_enc TEXT;  -- sealed passport; NULL for EMGS_APPLICATIONS ones
+    CREATE TABLE subscriptions (
+        chat_id    INTEGER NOT NULL,  -- the Telegram chat that gets the alerts (a private chat)
+        app_key    TEXT NOT NULL REFERENCES applications (key) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (chat_id, app_key)
+    );
+    CREATE INDEX subscriptions_by_app ON subscriptions (app_key);
     """,
 ]
 
@@ -137,11 +149,14 @@ class Store:
                     (keys[app], app.nationality, app.label, app.topic, stamp),
                 )
             listed = [keys[a] for a in apps]
+            others = f"source = 'env' AND key NOT IN ({','.join('?' * len(listed))})"
+            # One that someone follows through the bot stays watched, as a bot one.
             self.db.execute(
-                f"UPDATE applications SET active = 0 WHERE source = 'env' "
-                f"AND key NOT IN ({','.join('?' * len(listed))})",
+                f"UPDATE applications SET source = 'bot' WHERE {others} AND passport_enc IS NOT NULL "
+                "AND key IN (SELECT app_key FROM subscriptions)",
                 listed,
             )
+            self.db.execute(f"UPDATE applications SET active = 0 WHERE {others}", listed)
 
     def applications(self, active_only=False):
         """Every saved application as a dict of its columns, by fingerprint."""
@@ -178,6 +193,76 @@ class Store:
         )
         sets = ", ".join(f"{f} = :{f}" for f in STATUS_FIELDS)
         self.db.execute(f"UPDATE applications SET {sets} WHERE key = :key", {**values, "key": key})
+
+    # ------------------------------------------------------------ Notify me (subscriptions)
+
+    def follow(self, chat_id, key, nationality, passport_enc):
+        """Records that a chat wants alerts for an application, adding the
+        application (source 'bot') if it isn't watched yet. Returns False if the
+        chat already follows it."""
+        stamp = now()
+        with self.db:
+            self.db.execute(
+                """INSERT INTO applications (key, nationality, source, active, passport_enc, created_at)
+                   VALUES (?, ?, 'bot', 1, ?, ?)
+                   ON CONFLICT (key) DO UPDATE SET passport_enc = excluded.passport_enc,
+                       nationality = excluded.nationality,
+                       source = CASE WHEN source = 'env' AND active = 1 THEN 'env' ELSE 'bot' END,
+                       active = 1""",
+                (key, nationality, passport_enc, stamp),
+            )
+            cur = self.db.execute(
+                "INSERT OR IGNORE INTO subscriptions (chat_id, app_key, created_at) VALUES (?, ?, ?)",
+                (chat_id, key, stamp),
+            )
+            return cur.rowcount == 1
+
+    def unfollow(self, chat_id, key=None):
+        """Stops a chat's alerts for one application, or for all of them (key=None).
+        Any bot application nobody follows any more is deleted, encrypted passport
+        and all; an EMGS_APPLICATIONS one just loses its stored passport.
+        Returns how many subscriptions ended."""
+        with self.db:
+            if key is None:
+                cur = self.db.execute("DELETE FROM subscriptions WHERE chat_id = ?", (chat_id,))
+            else:
+                cur = self.db.execute("DELETE FROM subscriptions WHERE chat_id = ? AND app_key = ?", (chat_id, key))
+            self._drop_unfollowed()
+            return cur.rowcount
+
+    def _drop_unfollowed(self):
+        followed = "key IN (SELECT app_key FROM subscriptions)"
+        self.db.execute(f"DELETE FROM applications WHERE source = 'bot' AND NOT {followed}")
+        self.db.execute(
+            f"UPDATE applications SET passport_enc = NULL WHERE passport_enc IS NOT NULL AND NOT {followed}"
+        )
+
+    def following(self, chat_id):
+        """The applications a chat follows: dicts of their columns, oldest first."""
+        rows = self.db.execute(
+            """SELECT a.*, s.created_at AS followed_at FROM subscriptions s
+               JOIN applications a ON a.key = s.app_key WHERE s.chat_id = ? ORDER BY s.rowid""",
+            (chat_id,),
+        )
+        return [dict(r) for r in rows]
+
+    def followers(self, key):
+        """The chat IDs that follow an application."""
+        rows = self.db.execute("SELECT chat_id FROM subscriptions WHERE app_key = ? ORDER BY rowid", (key,))
+        return [r[0] for r in rows]
+
+    def bot_applications(self):
+        """The applications watched only because someone follows them: dicts with
+        their encrypted passport, oldest first."""
+        rows = self.db.execute(
+            "SELECT * FROM applications WHERE source = 'bot' AND active = 1 AND passport_enc IS NOT NULL "
+            "AND key IN (SELECT app_key FROM subscriptions) ORDER BY created_at, key"
+        )
+        return [dict(r) for r in rows]
+
+    def count_followed(self):
+        """How many applications are being watched for someone through the bot."""
+        return self.db.execute("SELECT COUNT(DISTINCT app_key) FROM subscriptions").fetchone()[0]
 
     def rename(self, old, new):
         """Moves a saved status to a new fingerprint (e.g. from the old plain-hash

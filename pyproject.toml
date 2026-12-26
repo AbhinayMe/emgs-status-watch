@@ -9,7 +9,7 @@ description = "Alert when an EMGS student visa application status changes, and a
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
-dependencies = []  # standard library only
+dependencies = ["cryptography>=44"]  # only to encrypt stored passports (Notify me)
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff==0.16.9"]
